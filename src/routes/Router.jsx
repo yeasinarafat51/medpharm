@@ -37,7 +37,7 @@ import NewProducts from "../components/Headline/NewProducts";
 import StockOut from "../pages/Dashboard/Admin/StockOut";
 import Stock from "../pages/Dashboard/Admin/Stock";
 import CompanySummary from "../pages/Dashboard/Admin/CompanySummary";
-// import Unauthorized from "./pages/Unauthorized";
+import Unauthorized from "../pages/Unauthorized";
 // import Unauthorized from "./pages/Unauthorized";
 const router = createBrowserRouter([
   {
@@ -98,10 +98,10 @@ const router = createBrowserRouter([
         element: <InvoiceDetails />,
       },
 
-      // {
-      //   path: "/unauthorized",
-      //   element: <Unauthorized />,
-      // },
+      {
+        path: "/unauthorized",
+        element: <Unauthorized />,
+      },
     ],
   },
   {
