@@ -37,7 +37,7 @@ function AllItemMedicine() {
   const [search, setSearch] = useState("");
   const [selectedCompany, setSelectedCompany] = useState("");
 
-  // ⚡ প্রতিটি প্রোডাক্টের কার্ট কোয়ান্টিটি ট্র্যাক করার স্টেট (card1 & card2)
+  // প্রতিটি প্রোডাক্টের কার্ট কোয়ান্টিটি ট্র্যাক করার স্টেট
   const [cartQuantities, setCartQuantities] = useState({});
   const [wishlist, setWishlist] = useState({});
 
@@ -125,7 +125,7 @@ function AllItemMedicine() {
   };
 
   // =====================================================
-  // SYNC CART QUANTITIES (যদি useCart-এ cart array থাকে)
+  // SYNC CART QUANTITIES
   // =====================================================
   useEffect(() => {
     if (Array.isArray(cart) && cart.length > 0) {
@@ -185,9 +185,8 @@ function AllItemMedicine() {
   };
 
   // =====================================================
-  // ⚡ কোয়ান্টিটি বাড়ানো ও কমানোর হ্যান্ডলারসমূহ (card1 & card2)
+  // কোয়ান্টিটি বাড়ানো ও কমানোর হ্যান্ডলারসমূহ
   // =====================================================
-  // ১. Add to Cart চাপলে কোয়ান্টিটি ১ হবে এবং [- 1 +] দৃশ্যমান হবে
   const handleAddToCart = (medicine) => {
     if (!user) {
       Swal.fire({
@@ -200,7 +199,7 @@ function AllItemMedicine() {
     }
 
     const stock = Number(medicine.stock) || 0;
-    if (stock <= 0) {
+    if (medicine.isStockOut || stock <= 0) {
       Swal.fire({
         icon: "error",
         title: "Out of Stock",
@@ -230,11 +229,19 @@ function AllItemMedicine() {
     });
   };
 
-  // ২. [+] চাপলে কোয়ান্টিটি বাড়বে
   const handleIncrease = (medicine, e) => {
     e?.stopPropagation?.();
     const stock = Number(medicine.stock) || 0;
     const currentQty = cartQuantities[medicine._id] || 1;
+
+    if (medicine.isStockOut || stock <= 0) {
+      Swal.fire({
+        icon: "error",
+        title: "Out of Stock",
+        text: "This medicine is currently out of stock.",
+      });
+      return;
+    }
 
     if (stock > 0 && currentQty >= stock) {
       Swal.fire({
@@ -263,7 +270,6 @@ function AllItemMedicine() {
     }
   };
 
-  // ৩. [-] চাপলে কমবে; ১ থেকে মাইনাস করলে আবার 'Add to Cart' বাটনে ব্যাক করবে
   const handleDecrease = (medicine, e) => {
     e?.stopPropagation?.();
     const currentQty = cartQuantities[medicine._id] || 1;
@@ -279,7 +285,6 @@ function AllItemMedicine() {
         updateQuantity(medicine._id, newQty);
       }
     } else {
-      // কোয়ান্টিটি ০ হয়ে গেলে 'Add to Cart' বাটনে ব্যাক করবে
       setCartQuantities((prev) => {
         const next = { ...prev };
         delete next[medicine._id];
@@ -301,14 +306,12 @@ function AllItemMedicine() {
   };
 
   // =====================================================
-  // ⚡ শুধুমাত্র স্টক থাকা ওষুধ ফিল্টার করা (stock > 0)
-  // স্টক আউট (stock <= 0) ওষুধগুলো পেজে দেখাবে না;
-  // যখন স্টক আসবে (stock > 0), তখন স্বয়ংক্রিয়ভাবে দেখাবে।
+  // শুধুমাত্র স্টক থাকা (এবং ম্যানুয়ালি Stock Out না করা) ওষুধ ফিল্টার
   // =====================================================
   const inStockMedicines = useMemo(() => {
     return medicines.filter((medicine) => {
       const stock = Number(medicine.stock) || 0;
-      return stock > 0;
+      return stock > 0 && !medicine.isStockOut;
     });
   }, [medicines]);
 
@@ -318,9 +321,6 @@ function AllItemMedicine() {
 
   const displayedMedicines = inStockMedicines.slice(0, visibleLimit);
 
-  // =====================================================
-  // LOADING STATE
-  // =====================================================
   if (loading) {
     return (
       <div className="flex min-h-[70vh] items-center justify-center bg-slate-50">
@@ -335,9 +335,6 @@ function AllItemMedicine() {
     );
   }
 
-  // =====================================================
-  // MAIN RENDER
-  // =====================================================
   return (
     <div className="min-h-screen bg-[#f8f9fa]">
       <div className="mx-auto max-w-7xl px-2 py-4 sm:px-4 lg:px-6">
@@ -402,18 +399,7 @@ function AllItemMedicine() {
           </div>
         </div>
 
-        {/* FILTER COUNT */}
-        {/* <div className="mb-3 flex items-center justify-between rounded-lg border border-teal-100 bg-teal-50/70 px-3 py-2">
-          <p className="text-[11px] font-semibold text-teal-900">
-            {selectedCompany ? `Company: ${selectedCompany}` : "All Companies"}
-          </p>
-          <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 shadow-xs">
-            Showing {displayedMedicines.length} of {inStockMedicines.length} in
-            stock
-          </span>
-        </div> */}
-
-        {/* EMPTY STATE (যদি কোনো ইন-স্টক প্রোডাক্ট না থাকে) */}
+        {/* EMPTY STATE */}
         {displayedMedicines.length === 0 && (
           <div className="my-8 rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
             <FaCapsules className="mx-auto text-3xl text-teal-600 mb-2" />
@@ -427,9 +413,7 @@ function AllItemMedicine() {
           </div>
         )}
 
-        {/* =================================================
-            📱 MOBILE 3-COLUMN GRID (কার্ড ১ ও ২ এর হুবহু ডিজাইন)
-        ================================================= */}
+        {/* MOBILE 3-COLUMN GRID */}
         <div className="grid grid-cols-3 gap-2 sm:gap-3 lg:hidden">
           {displayedMedicines.map((medicine) => {
             const stock = Number(medicine.stock) || 0;
@@ -450,7 +434,6 @@ function AllItemMedicine() {
                 className="flex flex-col justify-between overflow-hidden rounded-xl border border-slate-200/90 bg-white p-2 shadow-[0_1px_3px_rgba(0,0,0,0.05)] transition hover:shadow-md"
               >
                 <div>
-                  {/* TOP BADGE & WISHLIST HEART */}
                   <div className="relative mb-1 flex h-5 items-center justify-between">
                     {discount > 0 ? (
                       <span className="rounded bg-[#22c55e] px-1.5 py-0.5 text-[8px] font-extrabold text-white">
@@ -472,7 +455,6 @@ function AllItemMedicine() {
                     </button>
                   </div>
 
-                  {/* IMAGE */}
                   <div className="relative mb-1.5 flex h-20 w-full items-center justify-center overflow-hidden rounded-lg bg-slate-50">
                     <img
                       src={medicine.image || medisin}
@@ -484,12 +466,10 @@ function AllItemMedicine() {
                     />
                   </div>
 
-                  {/* TITLE */}
                   <h3 className="line-clamp-2 min-h-[28px] text-[10px] font-bold leading-tight text-slate-800">
                     {medicine.medicineName || "Unknown Medicine"}
                   </h3>
 
-                  {/* PRICE (SELLING + MRP) */}
                   <div className="mt-1 flex flex-wrap items-baseline gap-1">
                     <span className="text-[11px] font-black text-[#00897b]">
                       ৳{sellingPrice.toFixed(2)}
@@ -502,12 +482,8 @@ function AllItemMedicine() {
                   </div>
                 </div>
 
-                {/* =====================================================
-                    ⚡ ACTION: ADD TO CART OR QUANTITY STEPPER (card1 vs card2)
-                ===================================================== */}
                 <div className="mt-2 w-full">
                   {currentQty === 0 ? (
-                    /* card1: প্রাথমিক 'Add to Cart' বাটন */
                     <button
                       type="button"
                       onClick={() => handleAddToCart(medicine)}
@@ -516,9 +492,7 @@ function AllItemMedicine() {
                       Add to Cart
                     </button>
                   ) : (
-                    /* card2: ক্লিক করার পর [- 1 +] বাটন */
                     <div className="flex h-7 w-full items-center justify-between rounded-lg border border-slate-300 bg-white shadow-2xs overflow-hidden">
-                      {/* MINUS */}
                       <button
                         type="button"
                         onClick={(e) => handleDecrease(medicine, e)}
@@ -528,12 +502,10 @@ function AllItemMedicine() {
                         <FaMinus className="text-[8px]" />
                       </button>
 
-                      {/* CURRENT QUANTITY */}
                       <span className="flex-1 text-center font-sans text-xs font-bold text-slate-800">
                         {currentQty}
                       </span>
 
-                      {/* PLUS */}
                       <button
                         type="button"
                         onClick={(e) => handleIncrease(medicine, e)}
@@ -551,9 +523,7 @@ function AllItemMedicine() {
           })}
         </div>
 
-        {/* =================================================
-            💻 DESKTOP 4-COLUMN GRID (একই কোয়ান্টিটি লজিক)
-        ================================================= */}
+        {/* DESKTOP 4-COLUMN GRID */}
         <div className="hidden gap-5 lg:grid lg:grid-cols-4">
           {displayedMedicines.map((medicine) => {
             const stock = Number(medicine.stock) || 0;

@@ -23,7 +23,7 @@ const companies = [
 const AllMedicine = () => {
   const location = useLocation();
 
-  // ১. আগের সার্চrr, কোম্পানি ও পেজ রিকভার
+  // ১. আগের সার্চ, কোম্পানি ও পেজ রিকভার
   const savedSearch =
     location.state?.search ??
     sessionStorage.getItem("novacare_admin_med_search") ??
@@ -52,6 +52,7 @@ const AllMedicine = () => {
   const [allMedicines, setAllMedicines] = useState([]);
   const [loading, setLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [togglingId, setTogglingId] = useState(null);
 
   // সার্চ ও ফিল্টার স্টেট
   const [search, setSearch] = useState(savedSearch);
@@ -59,7 +60,7 @@ const AllMedicine = () => {
   const [sort, setSort] = useState(savedSort);
   const [page, setPage] = useState(savedPage);
 
-  // পেজ প্রতি আইটেম সংখ্যা (চাইলে পরিবর্তন করতে পারেন)
+  // পেজ প্রতি আইটেম সংখ্যা
   const [itemsPerPage, setItemsPerPage] = useState(15);
 
   // কুইক এডিট মোডাল স্টেট
@@ -73,6 +74,7 @@ const AllMedicine = () => {
     bikriPercent: 0,
     sellingPrice: 0,
     stock: 0,
+    isStockOut: false,
   });
   const [isUpdatingQuick, setIsUpdatingQuick] = useState(false);
 
@@ -84,7 +86,7 @@ const AllMedicine = () => {
     sessionStorage.setItem("novacare_admin_med_sort", sort);
   }, [search, company, page, sort]);
 
-  // ২. ⚡ ডাটাবেজ থেকে সম্পূর্ণ মেডিসিন লোড (আনলিমিটেড)
+  // ২. ডাটাবেজ থেকে সম্পূর্ণ মেডিসিন লোড
   const fetchAllMedicines = async (showLoading = true) => {
     try {
       if (showLoading) setLoading(true);
@@ -110,11 +112,10 @@ const AllMedicine = () => {
     fetchAllMedicines(true);
   }, []);
 
-  // ৩. লাইভ ফিল্টারিং ও শর্টিং (সকল মেডিসিনের ওপর কাজ করবে)
+  // ৩. লাইভ ফিল্টারিং ও শর্টিং
   const filteredMedicines = useMemo(() => {
     let result = [...allMedicines];
 
-    // কোম্পানি ফিল্টার
     if (company) {
       const compLower = company.toLowerCase();
       result = result.filter(
@@ -125,7 +126,6 @@ const AllMedicine = () => {
       );
     }
 
-    // সার্চ ফিল্টার
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       result = result.filter(
@@ -136,7 +136,6 @@ const AllMedicine = () => {
       );
     }
 
-    // সর্টিং (A-Z / Z-A)
     result.sort((a, b) => {
       const nameA = (a.medicineName || "").toLowerCase();
       const nameB = (b.medicineName || "").toLowerCase();
@@ -153,18 +152,16 @@ const AllMedicine = () => {
     Math.ceil(filteredMedicines.length / itemsPerPage),
   );
 
-  // বর্তমান পেজের মেডিসিন স্লাইস
   const displayedMedicines = useMemo(() => {
     const start = (page - 1) * itemsPerPage;
     return filteredMedicines.slice(start, start + itemsPerPage);
   }, [filteredMedicines, page, itemsPerPage]);
 
-  // পেজ অ্যাডজাস্টমেন্ট
   useEffect(() => {
     if (page > totalPages) {
       setPage(1);
     }
-  }, [totalPages]);
+  }, [totalPages, page]);
 
   // এডিট করার পর স্বয়ংক্রিয় স্ক্রল ও হাইলাইট
   useEffect(() => {
@@ -189,7 +186,6 @@ const AllMedicine = () => {
     return () => clearTimeout(timer);
   }, [displayedMedicines, lastEditedId]);
 
-  // ফিল্টার হ্যান্ডলার
   const handleCompanyChange = (companyValue) => {
     setCompany(companyValue);
     setPage(1);
@@ -202,6 +198,67 @@ const AllMedicine = () => {
     sessionStorage.removeItem("novacare_admin_med_search");
     sessionStorage.removeItem("novacare_admin_med_company");
     sessionStorage.removeItem("novacare_admin_med_page");
+  };
+
+  // ⚡ স্টক অপরিবর্তিত রেখে Stock Out / In Stock টগল হ্যান্ডলার
+  const handleToggleStockOut = async (medicine) => {
+    const nextStockOut = !Boolean(medicine.isStockOut);
+    const preservedStock = Number(medicine.stock) || 0;
+    const previousList = [...allMedicines];
+
+    setTogglingId(medicine._id);
+    setAllMedicines((prev) =>
+      prev.map((item) =>
+        item._id === medicine._id
+          ? { ...item, isStockOut: nextStockOut }
+          : item,
+      ),
+    );
+
+    try {
+      const payload = {
+        ...medicine,
+        stock: preservedStock, // স্টক যা আছে ঠিক তাই থাকবে
+        isStockOut: nextStockOut,
+      };
+      delete payload._id;
+
+      const response = await axios.put(
+        `${API}/api/medicines/${medicine._id}`,
+        payload,
+      );
+
+      if (response.data?.success || response.status === 200) {
+        Swal.fire({
+          toast: true,
+          position: "top-end",
+          icon: nextStockOut ? "warning" : "success",
+          title: nextStockOut
+            ? `"${medicine.medicineName}" Stock Out করা হয়েছে`
+            : `"${medicine.medicineName}" Stock Out সরানো হয়েছে`,
+          text: `বর্তমান স্টক ${preservedStock} pcs অপরিবর্তিত রয়েছে।`,
+          timer: 1800,
+          showConfirmButton: false,
+        });
+      } else {
+        setAllMedicines(previousList);
+        Swal.fire({
+          icon: "error",
+          title: "আপডেট ব্যর্থ",
+          text: response.data?.message || "সার্ভার এরর",
+        });
+      }
+    } catch (error) {
+      console.error("StockOut toggle error:", error);
+      setAllMedicines(previousList);
+      Swal.fire({
+        icon: "error",
+        title: "আপডেট ব্যর্থ",
+        text: error.response?.data?.message || error.message,
+      });
+    } finally {
+      setTogglingId(null);
+    }
   };
 
   // ডিলিট হ্যান্ডলার
@@ -269,6 +326,7 @@ const AllMedicine = () => {
       bikriPercent: bikri,
       sellingPrice: selling,
       stock: Number(med.stock || 0),
+      isStockOut: Boolean(med.isStockOut),
     });
   };
 
@@ -307,6 +365,7 @@ const AllMedicine = () => {
         bikriPercent: Number(quickEditForm.bikriPercent) || 0,
         sellingPrice: Number(quickEditForm.sellingPrice) || 0,
         stock: Number(quickEditForm.stock) || 0,
+        isStockOut: Boolean(quickEditForm.isStockOut),
       };
 
       const res = await axios.put(
@@ -374,7 +433,7 @@ const AllMedicine = () => {
             )}
           </div>
           <p className="text-sm text-slate-500 mt-1">
-            Exact MRP, Bikri Discount (%) & Selling Price overview.
+            Exact MRP, Bikri Discount (%) &amp; Selling Price overview.
           </p>
         </div>
 
@@ -468,7 +527,6 @@ const AllMedicine = () => {
               <option value="desc">Z → A</option>
             </select>
 
-            {/* পেজ প্রতি কত আইটেম দেখাবে */}
             <select
               value={itemsPerPage}
               onChange={(e) => {
@@ -636,6 +694,9 @@ const AllMedicine = () => {
                         : mrpPrice;
 
                   const isJustEdited = medicine._id === lastEditedId;
+                  const isManualStockOut = Boolean(medicine.isStockOut);
+                  const actualStock = Number(medicine.stock || 0);
+                  const isToggling = togglingId === medicine._id;
 
                   return (
                     <tr
@@ -645,7 +706,9 @@ const AllMedicine = () => {
                         "transition-all duration-300 " +
                         (isJustEdited
                           ? "bg-emerald-50/90 ring-2 ring-emerald-500 shadow-md font-semibold"
-                          : "hover:bg-slate-50/70")
+                          : isManualStockOut
+                            ? "bg-rose-50/40 hover:bg-rose-50/60"
+                            : "hover:bg-slate-50/70")
                       }
                     >
                       <td className="px-4 py-3.5 text-slate-400 font-medium">
@@ -672,6 +735,11 @@ const AllMedicine = () => {
                               <p className="font-bold text-slate-900 leading-tight">
                                 {medicine.medicineName || "N/A"}
                               </p>
+                              {isManualStockOut && (
+                                <span className="inline-flex items-center rounded-md bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white shadow-xs">
+                                  Stock Out
+                                </span>
+                              )}
                               {isJustEdited && (
                                 <span className="inline-flex items-center rounded-md bg-emerald-600 px-1.5 py-0.5 text-[9px] font-black text-white shadow-xs">
                                   ✨ Updated
@@ -724,22 +792,53 @@ const AllMedicine = () => {
                       </td>
 
                       <td className="px-4 py-3.5 text-center">
-                        <span
-                          className={
-                            "px-2.5 py-0.5 rounded-full text-[10px] font-black " +
-                            (Number(medicine.stock || 0) > 10
-                              ? "bg-emerald-100 text-emerald-800"
-                              : Number(medicine.stock || 0) > 0
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-rose-100 text-rose-800")
-                          }
-                        >
-                          {medicine.stock || 0} pcs
-                        </span>
+                        <div className="flex flex-col items-center gap-1">
+                          <span
+                            className={
+                              "px-2.5 py-0.5 rounded-full text-[10px] font-black " +
+                              (actualStock > 10
+                                ? "bg-emerald-100 text-emerald-800"
+                                : actualStock > 0
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-100 text-rose-800")
+                            }
+                          >
+                            {actualStock} pcs
+                          </span>
+                          {isManualStockOut && (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black">
+                              Stock Out দেখাচ্ছে
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="px-4 py-3.5 text-center">
-                        <div className="flex justify-center items-center gap-1.5">
+                        <div className="flex justify-center items-center gap-1.5 flex-wrap">
+                          {/* Stock Out / In Stock টগল বাটন (স্টক অপরিবর্তিত থাকবে) */}
+                          <button
+                            type="button"
+                            disabled={isToggling}
+                            onClick={() => handleToggleStockOut(medicine)}
+                            className={
+                              "px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer " +
+                              (isManualStockOut
+                                ? "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                                : "bg-rose-600 hover:bg-rose-700 text-white border-rose-600")
+                            }
+                            title={
+                              isManualStockOut
+                                ? "আবার In Stock অবস্থায় ফিরিয়ে নিন (স্টক ঠিক থাকবে)"
+                                : "স্টক সংখ্যা ঠিক রেখেই Stock Out হিসেবে দেখান"
+                            }
+                          >
+                            {isToggling
+                              ? "..."
+                              : isManualStockOut
+                                ? "In Stock করুন"
+                                : "Stock Out"}
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleOpenQuickEdit(medicine)}
@@ -780,7 +879,7 @@ const AllMedicine = () => {
           </table>
         </div>
 
-        {/* PAGINATION (এখন সম্পূর্ণ সক্রিয় ও কাজ করবে) */}
+        {/* PAGINATION */}
         {filteredMedicines.length > 0 && (
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 border-t border-slate-100 bg-slate-50/50">
             <p className="text-xs text-slate-500">
@@ -953,6 +1052,18 @@ const AllMedicine = () => {
                   />
                 </div>
               </div>
+
+              <label className="flex items-center gap-2 text-xs font-bold text-rose-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={quickEditForm.isStockOut}
+                  onChange={(e) =>
+                    handleQuickEditChange("isStockOut", e.target.checked)
+                  }
+                  className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                />
+                <span>স্টক সংখ্যা ঠিক রেখেই Stock Out হিসেবে দেখান</span>
+              </label>
 
               <div className="pt-2 flex justify-end gap-2">
                 <button

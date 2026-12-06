@@ -46,9 +46,9 @@ export function StockOut({
   const [search, setSearch] = useState("");
   const [company, setCompany] = useState("");
 
-  // ভিউ মোড: 'split' (দুটিই আলাদাভাবে একসাথে) | 'stockout' (শুধু <=2) | 'over5' (শুধু >5) | 'medium' (3-5)
+  // ভিউ মোড: 'split' (দুটিই আলাদাভাবে একসাথে) | 'stockout' (শুধু <=2 বা Manual StockOut) | 'over5' (শুধু >5) | 'medium' (3-5)
   const [viewMode, setViewMode] = useState("split");
-  const [filterType, setFilterType] = useState("all"); // 'all' (<=2) | 'zero' (=0) | 'low' (1-2)
+  const [filterType, setFilterType] = useState("all"); // 'all' | 'zero' | 'low'
   const [over5Mode, setOver5Mode] = useState("gt5"); // 'gt5' (>5) | 'gte5' (>=5)
   const [over5Sort, setOver5Sort] = useState("name_asc"); // 'name_asc' | 'stock_desc' | 'stock_asc'
 
@@ -63,6 +63,7 @@ export function StockOut({
     bikriPercent: 0,
     sellingPrice: 0,
     stock: 0,
+    isStockOut: false,
   });
   const [isUpdatingQuick, setIsUpdatingQuick] = useState(false);
 
@@ -97,14 +98,17 @@ export function StockOut({
   }, []);
 
   // ২. আলাদা আলাদা স্টক গ্রুপ
-  // গ্রুপ A: স্টক <= ২ (আগের স্টক আউট ও স্বল্প স্টক তালিকা)
+  // গ্রুপ A: স্টক <= ২ অথবা বাটন দিয়ে ম্যানুয়ালি Stock Out করা প্রোডাক্ট
   const stockOutMedicines = useMemo(() => {
-    return allMedicines.filter((m) => (Number(m.stock) || 0) <= 2);
+    return allMedicines.filter(
+      (m) => Boolean(m.isStockOut) || (Number(m.stock) || 0) <= 2,
+    );
   }, [allMedicines]);
 
-  // গ্রুপ B: ৫ এর অধিক (> ৫ অথবা >= ৫)
+  // গ্রুপ B: ৫ এর অধিক (ম্যানুয়ালি Stock Out করা না থাকলে)
   const overFiveMedicines = useMemo(() => {
     return allMedicines.filter((m) => {
+      if (m.isStockOut) return false;
       const stock = Number(m.stock) || 0;
       return over5Mode === "gt5" ? stock > 5 : stock >= 5;
     });
@@ -113,6 +117,7 @@ export function StockOut({
   // গ্রুপ C: মাঝারি স্টক (৩–৫)
   const mediumMedicines = useMemo(() => {
     return allMedicines.filter((m) => {
+      if (m.isStockOut) return false;
       const stock = Number(m.stock) || 0;
       return over5Mode === "gt5"
         ? stock >= 3 && stock <= 5
@@ -147,20 +152,26 @@ export function StockOut({
     return result;
   };
 
-  // ফিল্টার করা স্টক আউট (<=২)
+  // ফিল্টার করা স্টক আউট (<=২ বা ম্যানুয়াল StockOut)
   const filteredStockOut = useMemo(() => {
     let result = applyCommonFilter(stockOutMedicines);
 
     if (filterType === "zero") {
-      result = result.filter((m) => (Number(m.stock) || 0) <= 0);
+      result = result.filter(
+        (m) => Boolean(m.isStockOut) || (Number(m.stock) || 0) <= 0,
+      );
     } else if (filterType === "low") {
       result = result.filter((m) => {
+        if (m.isStockOut) return false;
         const s = Number(m.stock) || 0;
         return s === 1 || s === 2;
       });
     }
 
     result.sort((a, b) => {
+      const outA = a.isStockOut ? 0 : 1;
+      const outB = b.isStockOut ? 0 : 1;
+      if (outA !== outB) return outA - outB;
       const stockA = Number(a.stock) || 0;
       const stockB = Number(b.stock) || 0;
       if (stockA !== stockB) return stockA - stockB;
@@ -200,12 +211,16 @@ export function StockOut({
 
   // স্ট্যাটস কাউন্ট
   const totalZeroStock = useMemo(
-    () => stockOutMedicines.filter((m) => (Number(m.stock) || 0) <= 0).length,
+    () =>
+      stockOutMedicines.filter(
+        (m) => Boolean(m.isStockOut) || (Number(m.stock) || 0) <= 0,
+      ).length,
     [stockOutMedicines],
   );
   const totalLowStock = useMemo(
     () =>
       stockOutMedicines.filter((m) => {
+        if (m.isStockOut) return false;
         const s = Number(m.stock) || 0;
         return s === 1 || s === 2;
       }).length,
@@ -216,17 +231,67 @@ export function StockOut({
     [overFiveMedicines],
   );
 
+  // ⚡ স্টক সংখ্যা ঠিক রেখেই Stock Out / In Stock টগল হ্যান্ডলার
+  const handleToggleManualStockOut = async (med) => {
+    const nextStockOut = !Boolean(med.isStockOut);
+    const preservedStock = Number(med.stock) || 0;
+    const prevSnapshot = [...allMedicines];
+
+    try {
+      setUpdatingId(med._id);
+      setAllMedicines((prev) =>
+        prev.map((item) =>
+          item._id === med._id ? { ...item, isStockOut: nextStockOut } : item,
+        ),
+      );
+
+      const payload = {
+        ...med,
+        stock: preservedStock,
+        isStockOut: nextStockOut,
+      };
+      delete payload._id;
+
+      await axios.put(`${API}/api/medicines/${med._id}`, payload);
+
+      Swal.fire({
+        toast: true,
+        position: "top-end",
+        icon: nextStockOut ? "warning" : "success",
+        title: nextStockOut
+          ? `"${med.medicineName}" Stock Out দেখানো হচ্ছে`
+          : `"${med.medicineName}" Stock Out থেকে সরানো হয়েছে`,
+        text: `স্টক ${preservedStock} পিস অপরিবর্তিত রয়েছে।`,
+        showConfirmButton: false,
+        timer: 1800,
+      });
+    } catch (error) {
+      console.error("Toggle StockOut error:", error);
+      setAllMedicines(prevSnapshot);
+      Swal.fire({
+        icon: "error",
+        title: "আপডেট ব্যর্থ",
+        text: error?.message || "সার্ভার এরর",
+      });
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   // ৩. স্টক আপডেট হ্যান্ডলার
   const handleStockUpdate = async (med, newStock) => {
     const updatedQty = Math.max(0, parseInt(newStock, 10) || 0);
     const prevQty = Number(med.stock) || 0;
+    const nextIsStockOut = updatedQty > 2 ? false : Boolean(med.isStockOut);
 
     try {
       setUpdatingId(med._id);
 
       setAllMedicines((prev) =>
         prev.map((item) =>
-          item._id === med._id ? { ...item, stock: updatedQty } : item,
+          item._id === med._id
+            ? { ...item, stock: updatedQty, isStockOut: nextIsStockOut }
+            : item,
         ),
       );
 
@@ -234,10 +299,14 @@ export function StockOut({
         onUpdateStock(med._id, updatedQty);
       }
 
-      await axios.put(`${API}/api/medicines/${med._id}`, {
+      const payload = {
         ...med,
         stock: updatedQty,
-      });
+        isStockOut: nextIsStockOut,
+      };
+      delete payload._id;
+
+      await axios.put(`${API}/api/medicines/${med._id}`, payload);
 
       setEditingId(null);
 
@@ -319,6 +388,7 @@ export function StockOut({
       bikriPercent: bikri,
       sellingPrice: selling,
       stock: Number(med.stock || 0),
+      isStockOut: Boolean(med.isStockOut),
     });
   };
 
@@ -358,6 +428,7 @@ export function StockOut({
         bikriPercent: Number(quickEditForm.bikriPercent) || 0,
         sellingPrice: Number(quickEditForm.sellingPrice) || 0,
         stock: newStock,
+        isStockOut: Boolean(quickEditForm.isStockOut),
       };
 
       await axios.put(`${API}/api/medicines/${quickEditMed._id}`, payload);
@@ -377,8 +448,9 @@ export function StockOut({
       Swal.fire({
         icon: "success",
         title: "তথ্য আপডেট হয়েছে",
-        text:
-          newStock > 5
+        text: payload.isStockOut
+          ? `${payload.medicineName} স্টক (${newStock} পিস) ঠিক রেখেই Stock Out হিসেবে দেখানো হচ্ছে।`
+          : newStock > 5
             ? `${payload.medicineName} এখন ৫ এর অধিক (>৫) তালিকায় রয়েছে।`
             : newStock <= 2
               ? `${payload.medicineName} স্টক আউট (≤২) তালিকায় রয়েছে।`
@@ -398,12 +470,13 @@ export function StockOut({
     }
   };
 
-  // রেন্ডার রো হেল্পার (StockOut এবং Over5 উভয়ের জন্য)
+  // রেন্ডার রো হেল্পার
   const renderMedicineRow = (med, idx, mode = "stockout") => {
     const stock = Number(med.stock) || 0;
+    const isManualOut = Boolean(med.isStockOut);
     const isZeroStock = stock <= 0;
-    const isLowStock = stock === 1 || stock === 2;
-    const isOverFive = stock > 5;
+    const isLowStock = !isManualOut && (stock === 1 || stock === 2);
+    const isOverFive = !isManualOut && stock > 5;
     const mrpPrice = Number(med.mrpePrice ?? med.mrp ?? 0);
     const sellingPrice = Number(med.sellingPrice || 0);
     const bikriPercent = Number(med.bikriPercent ?? med.discount ?? 0);
@@ -415,7 +488,7 @@ export function StockOut({
       <div
         key={med._id || `${mode}-${idx}`}
         className={`p-4 sm:p-5 transition flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/80 ${
-          isZeroStock
+          isZeroStock || isManualOut
             ? "bg-rose-50/20 border-l-4 border-l-rose-500"
             : isLowStock
               ? "bg-amber-50/15 border-l-4 border-l-amber-500"
@@ -432,10 +505,11 @@ export function StockOut({
               alt={med.medicineName || "Medicine"}
               className="h-full w-full object-contain"
               onError={(e) => {
-                e.target.src = "https://placehold.co/60x60?text=Medicine";
+                e.currentTarget.src =
+                  "https://placehold.co/60x60?text=Medicine";
               }}
             />
-            {isZeroStock && (
+            {(isZeroStock || isManualOut) && (
               <div className="absolute inset-0 bg-rose-950/70 flex items-center justify-center">
                 <span className="text-[8px] font-black uppercase text-white px-1 py-0.5 rounded bg-rose-600">
                   OUT
@@ -493,11 +567,15 @@ export function StockOut({
 
               <span className="text-slate-300">•</span>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-slate-500 font-medium">
                   বর্তমান স্টক:
                 </span>
-                {isZeroStock ? (
+                {isManualOut ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-black text-white">
+                    Stock Out (স্টক: {stock} পিস)
+                  </span>
+                ) : isZeroStock ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-black text-white">
                     ০ পিস (স্টক আউট)
                   </span>
@@ -624,6 +702,21 @@ export function StockOut({
                 )}
               </div>
 
+              {/* স্টক না কমিয়েই Stock Out / In Stock টগল বাটন */}
+              <button
+                type="button"
+                disabled={isUpdating}
+                onClick={() => handleToggleManualStockOut(med)}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition active:scale-95 ${
+                  isManualOut
+                    ? "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                    : "bg-rose-600 hover:bg-rose-700 text-white border-rose-600"
+                }`}
+                title="স্টক সংখ্যা ঠিক রেখেই Stock Out / In Stock পরিবর্তন করুন"
+              >
+                {isManualOut ? "In Stock করুন" : "Stock Out"}
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
@@ -673,8 +766,9 @@ export function StockOut({
                     </span>
                   </div>
                   <p className="text-xs sm:text-sm text-slate-200/90 font-medium mt-0.5">
-                    ৫ এর অধিক স্টকের প্রোডাক্ট আলাদাভাবে দেখুন, সাথে স্টক ০ বা
-                    ≤২ এর কম প্রোডাক্ট রিস্টক রুমও আগের মতোই থাকবে।
+                    ৫ এর অধিক স্টকের প্রোডাক্ট আলাদাভাবে দেখুন, সাথে স্টক ০, ≤২
+                    এবং বাটন দিয়ে Stock Out করা প্রোডাক্ট রিস্টক রুমও আগের মতোই
+                    থাকবে।
                   </p>
                 </div>
               </div>
@@ -689,7 +783,7 @@ export function StockOut({
                   }}
                   className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/25 border border-rose-500/40 px-3 py-1 font-black text-rose-300 hover:bg-rose-500/35 transition"
                 >
-                  <span>স্টক আউট (০): {totalZeroStock} টি</span>
+                  <span>স্টক আউট (০ / ম্যানুয়াল): {totalZeroStock} টি</span>
                 </button>
                 <button
                   type="button"
@@ -810,7 +904,7 @@ export function StockOut({
                     : "text-rose-700 hover:bg-rose-50"
                 }`}
               >
-                স্টক আউট ≤২ ({stockOutMedicines.length})
+                স্টক আউট ({stockOutMedicines.length})
               </button>
               <button
                 type="button"
@@ -899,7 +993,7 @@ export function StockOut({
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  সব (≤২ টি)
+                  সব
                 </button>
                 <button
                   type="button"
@@ -910,7 +1004,7 @@ export function StockOut({
                       : "text-rose-700 hover:bg-rose-50"
                   }`}
                 >
-                  স্টক আউট (০)
+                  স্টক আউট
                 </button>
                 <button
                   type="button"
@@ -968,20 +1062,19 @@ export function StockOut({
                 : "space-y-5"
             }
           >
-            {/* প্যানেল ১: স্টক আউট ও স্বল্প স্টক (<= ২) */}
+            {/* প্যানেল ১: স্টক আউট ও স্বল্প স্টক (<= ২ বা ম্যানুয়াল StockOut) */}
             {(viewMode === "stockout" || viewMode === "split") && (
               <div className="rounded-3xl bg-white shadow-sm border border-slate-200 overflow-hidden">
                 <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between gap-3 bg-rose-50/40">
                   <div>
                     <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
-                      <span>স্টক আউট ও স্বল্প স্টক (≤২)</span>
+                      <span>স্টক আউট ও স্বল্প স্টক</span>
                       <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-black text-rose-800">
                         {filteredStockOut.length} টি
                       </span>
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      +10, +25, +50 দিয়ে রিস্টক করলে সাথে সাথে তালিকা থেকে সরে
-                      যাবে
+                      স্টক ≤ ২ এবং বাটন দিয়ে Stock Out করা ওষুধগুলো এখানে থাকবে
                     </p>
                   </div>
                 </div>
@@ -990,7 +1083,7 @@ export function StockOut({
                   <div className="py-12 text-center text-slate-400 space-y-2 px-4">
                     <FaCheckCircle className="mx-auto text-3xl text-emerald-500" />
                     <h3 className="text-sm font-bold text-slate-800">
-                      এই ফিল্টারে কোনো স্টক আউট (≤২) পণ্য নেই!
+                      এই ফিল্টারে কোনো স্টক আউট পণ্য নেই!
                     </h3>
                   </div>
                 ) : (
@@ -1193,6 +1286,18 @@ export function StockOut({
                     />
                   </div>
                 </div>
+
+                <label className="flex items-center gap-2 text-xs font-bold text-rose-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={quickEditForm.isStockOut}
+                    onChange={(e) =>
+                      handleQuickEditChange("isStockOut", e.target.checked)
+                    }
+                    className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                  />
+                  <span>স্টক সংখ্যা ঠিক রেখেই Stock Out হিসেবে দেখান</span>
+                </label>
 
                 <div className="pt-2 flex justify-end gap-2">
                   <button
