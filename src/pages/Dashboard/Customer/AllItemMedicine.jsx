@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useMemo } from "react";
 import axios from "axios";
 import Swal from "sweetalert2";
-// frontpage
 import {
   FaMinus,
   FaPlus,
@@ -11,11 +10,204 @@ import {
   FaChevronDown,
   FaRegHeart,
   FaHeart,
+  FaTimes,
+  FaLightbulb,
+  FaBan,
 } from "react-icons/fa";
 
 import useAuth from "../../../hooks/useAuth";
 import useCart from "../../../hooks/useCart";
 import medisin from "../../../imges/medpharm_pharmacy.jpg";
+
+// =====================================================
+// SPELLING MISTAKE & FUZZY SEARCH HELPER FUNCTIONS
+// =====================================================
+const normalizeText = (str = "") =>
+  String(str)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const phoneticNormalize = (str = "") =>
+  normalizeText(str)
+    .replace(/ph/g, "f")
+    .replace(/ck/g, "k")
+    .replace(/qu/g, "kw")
+    .replace(/q/g, "k")
+    .replace(/x/g, "ks")
+    .replace(/z/g, "s")
+    .replace(/c(?=[eiy])/g, "s")
+    .replace(/c/g, "k")
+    .replace(/ee/g, "i")
+    .replace(/oo/g, "u")
+    .replace(/([a-z])\1+/g, "$1") // ডাবল অক্ষর কমানো (nappa -> napa)
+    .replace(/\s+/g, "");
+
+// Levenshtein Edit Distance
+const getEditDistance = (a = "", b = "") => {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost,
+      );
+    }
+  }
+  return dp[m][n];
+};
+
+// Similarity score (0 to 1)
+const getTokenSimilarity = (queryToken, targetToken) => {
+  if (!queryToken || !targetToken) return 0;
+  if (targetToken === queryToken) return 1;
+  if (targetToken.startsWith(queryToken)) return 0.92;
+  if (targetToken.includes(queryToken)) return 0.85;
+
+  const maxLen = Math.max(queryToken.length, targetToken.length);
+  const dist = getEditDistance(queryToken, targetToken);
+  const ratio = 1 - dist / maxLen;
+
+  // বড় শব্দের শুরুতে মিল থাকলে বাড়তি বোনাস
+  const prefixLen = Math.min(3, queryToken.length, targetToken.length);
+  const prefixBonus =
+    prefixLen >= 2 &&
+    queryToken.slice(0, prefixLen) === targetToken.slice(0, prefixLen)
+      ? 0.08
+      : 0;
+
+  return Math.min(1, ratio + prefixBonus);
+};
+
+// Bigram (Dice) Similarity for swapped/missing letters (e.g., sergl -> sergel)
+const getBigramSimilarity = (a = "", b = "") => {
+  const s1 = a.replace(/\s+/g, "");
+  const s2 = b.replace(/\s+/g, "");
+  if (s1.length < 2 || s2.length < 2) return 0;
+
+  const map = new Map();
+  for (let i = 0; i < s1.length - 1; i++) {
+    const bg = s1.slice(i, i + 2);
+    map.set(bg, (map.get(bg) || 0) + 1);
+  }
+
+  let matches = 0;
+  for (let i = 0; i < s2.length - 1; i++) {
+    const bg = s2.slice(i, i + 2);
+    const count = map.get(bg) || 0;
+    if (count > 0) {
+      matches++;
+      map.set(bg, count - 1);
+    }
+  }
+  return (2 * matches) / (s1.length + s2.length - 2);
+};
+
+// একটি ওষুধ সার্চ কোয়েরির সাথে কতটা মেলে তার স্কোর বের করা
+const scoreMedicineMatch = (medicine, rawQuery) => {
+  const qNorm = normalizeText(rawQuery);
+  if (!qNorm) return { score: 0, matchType: "none" };
+
+  const qPhonetic = phoneticNormalize(rawQuery);
+  const qTokens = qNorm.split(" ").filter(Boolean);
+
+  const nameNorm = normalizeText(medicine.medicineName || "");
+  const genericNorm = normalizeText(medicine.genericName || "");
+  const companyNorm = normalizeText(medicine.company || "");
+
+  const namePhonetic = phoneticNormalize(medicine.medicineName || "");
+  const genericPhonetic = phoneticNormalize(medicine.genericName || "");
+
+  // ১. হুবহু / Direct Substring Match
+  if (nameNorm === qNorm) return { score: 1.0, matchType: "exact" };
+  if (nameNorm.startsWith(qNorm)) return { score: 0.96, matchType: "exact" };
+  if (nameNorm.includes(qNorm)) return { score: 0.9, matchType: "exact" };
+  if (genericNorm && genericNorm.includes(qNorm)) {
+    return { score: 0.86, matchType: "exact" };
+  }
+
+  // ২. Phonetic Match (যেমন: seklo -> Seclo, nafa/nappa -> Napa)
+  if (qPhonetic.length >= 2) {
+    if (namePhonetic === qPhonetic) {
+      return { score: 0.84, matchType: "fuzzy" };
+    }
+    if (namePhonetic.startsWith(qPhonetic)) {
+      return { score: 0.8, matchType: "fuzzy" };
+    }
+    if (namePhonetic.includes(qPhonetic)) {
+      return { score: 0.76, matchType: "fuzzy" };
+    }
+    if (genericPhonetic && genericPhonetic.includes(qPhonetic)) {
+      return { score: 0.72, matchType: "fuzzy" };
+    }
+  }
+
+  // ৩. Token-by-Token Edit Distance + Bigram Match (বানান ভুলের জন্য)
+  const targetTokens = [
+    ...nameNorm.split(" "),
+    ...genericNorm.split(" "),
+  ].filter(Boolean);
+
+  let totalBestScore = 0;
+  for (const qt of qTokens) {
+    const qp = phoneticNormalize(qt);
+    let bestForToken = 0;
+
+    for (const tt of targetTokens) {
+      const tp = phoneticNormalize(tt);
+      const rawSim = getTokenSimilarity(qt, tt);
+      const phoSim = qp && tp ? getTokenSimilarity(qp, tp) : 0;
+      const biSim = getBigramSimilarity(qt, tt);
+      const combined = Math.max(rawSim, phoSim * 0.95, biSim * 0.9);
+      if (combined > bestForToken) bestForToken = combined;
+    }
+    totalBestScore += bestForToken;
+  }
+
+  const avgTokenScore = totalBestScore / Math.max(1, qTokens.length);
+  const fullBigram = getBigramSimilarity(qNorm, nameNorm);
+  const fullPhoneticDist =
+    qPhonetic.length >= 3 && namePhonetic.length >= 3
+      ? 1 -
+        getEditDistance(
+          qPhonetic,
+          namePhonetic.slice(0, qPhonetic.length + 2),
+        ) /
+          Math.max(
+            qPhonetic.length,
+            Math.min(namePhonetic.length, qPhonetic.length + 2),
+          )
+      : 0;
+
+  const finalFuzzyScore = Math.max(
+    avgTokenScore,
+    fullBigram,
+    fullPhoneticDist * 0.9,
+  );
+
+  // কোম্পানি নামে ম্যাচ (হালকা প্রায়োরিটি)
+  if (companyNorm && companyNorm.includes(qNorm)) {
+    return { score: Math.max(0.65, finalFuzzyScore), matchType: "fuzzy" };
+  }
+
+  // থ্রেশহোল্ড: ০.৫৫ বা তার বেশি হলে রেফারেন্স হিসেবে ধরবে
+  if (finalFuzzyScore >= 0.55) {
+    return { score: finalFuzzyScore, matchType: "fuzzy" };
+  }
+
+  return { score: 0, matchType: "none" };
+};
 
 function AllItemMedicine() {
   const { user } = useAuth();
@@ -32,8 +224,9 @@ function AllItemMedicine() {
   // STATES
   // =====================================================
   const [medicines, setMedicines] = useState([]);
+  const [allCatalog, setAllCatalog] = useState([]); // রেফারেন্স ও ফাজি সার্চের জন্য ফুল লিস্ট
   const [loading, setLoading] = useState(true);
-  const [searchLoading, setSearchLoading] = useState(false);
+  const [companyLoading, setCompanyLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [selectedCompany, setSelectedCompany] = useState("");
 
@@ -62,10 +255,9 @@ function AllItemMedicine() {
   ];
 
   // =====================================================
-  // LOAD MEDICINES
+  // LOAD MEDICINES (সার্চ ছাড়া সব ডেটা এনে রাখি যাতে বানান ভুলেও রেফারেন্স পাওয়া যায়)
   // =====================================================
   const loadMedicine = async (
-    searchValue = "",
     companyValue = selectedCompany,
     isFirstLoad = false,
   ) => {
@@ -80,12 +272,11 @@ function AllItemMedicine() {
       if (isFirstLoad) {
         setLoading(true);
       } else {
-        setSearchLoading(true);
+        setCompanyLoading(true);
       }
 
       const res = await axios.get(`${API_URL}/api/medicines`, {
         params: {
-          search: searchValue.trim(),
           company: companyValue,
           sort: "asc",
         },
@@ -101,6 +292,9 @@ function AllItemMedicine() {
       }
 
       setMedicines(medicineData);
+      if (!companyValue) {
+        setAllCatalog(medicineData);
+      }
       setVisibleLimit(12);
     } catch (error) {
       if (axios.isCancel(error)) return;
@@ -120,7 +314,7 @@ function AllItemMedicine() {
       if (isFirstLoad) {
         setLoading(false);
       }
-      setSearchLoading(false);
+      setCompanyLoading(false);
     }
   };
 
@@ -140,10 +334,10 @@ function AllItemMedicine() {
   }, [cart]);
 
   // =====================================================
-  // INITIAL LOAD & DEBOUNCE SEARCH
+  // INITIAL LOAD
   // =====================================================
   useEffect(() => {
-    loadMedicine("", "", true);
+    loadMedicine("", true);
 
     return () => {
       if (cancelSourceRef.current) {
@@ -152,25 +346,22 @@ function AllItemMedicine() {
     };
   }, []);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      loadMedicine(search, selectedCompany, false);
-    }, 400);
-
-    return () => clearTimeout(timer);
-  }, [search]);
-
   // =====================================================
   // FILTERS & WISHLIST
   // =====================================================
   const handleCompanyChange = (company) => {
     setSelectedCompany(company);
-    setSearch("");
-    loadMedicine("", company, false);
+    loadMedicine(company, false);
   };
 
   const handleSearch = (e) => {
     setSearch(e.target.value);
+    setVisibleLimit(24);
+  };
+
+  const handleClearSearch = () => {
+    setSearch("");
+    setVisibleLimit(12);
   };
 
   const toggleWishlist = (medicineId) => {
@@ -182,6 +373,11 @@ function AllItemMedicine() {
 
   const getCartQuantity = (medicine) => {
     return cartQuantities[medicine._id] || 0;
+  };
+
+  const checkIsStockOut = (medicine) => {
+    const stock = Number(medicine?.stock) || 0;
+    return Boolean(medicine?.isStockOut) || stock <= 0;
   };
 
   // =====================================================
@@ -198,11 +394,10 @@ function AllItemMedicine() {
       return;
     }
 
-    const stock = Number(medicine.stock) || 0;
-    if (medicine.isStockOut || stock <= 0) {
+    if (checkIsStockOut(medicine)) {
       Swal.fire({
         icon: "error",
-        title: "Out of Stock",
+        title: "Stock Out",
         text: "This medicine is currently out of stock.",
       });
       return;
@@ -234,10 +429,10 @@ function AllItemMedicine() {
     const stock = Number(medicine.stock) || 0;
     const currentQty = cartQuantities[medicine._id] || 1;
 
-    if (medicine.isStockOut || stock <= 0) {
+    if (checkIsStockOut(medicine)) {
       Swal.fire({
         icon: "error",
-        title: "Out of Stock",
+        title: "Stock Out",
         text: "This medicine is currently out of stock.",
       });
       return;
@@ -306,20 +501,104 @@ function AllItemMedicine() {
   };
 
   // =====================================================
-  // শুধুমাত্র স্টক থাকা (এবং ম্যানুয়ালি Stock Out না করা) ওষুধ ফিল্টার
+  // CORE FILTER + SEARCH + SPELLING REFERENCE LOGIC
   // =====================================================
-  const inStockMedicines = useMemo(() => {
-    return medicines.filter((medicine) => {
-      const stock = Number(medicine.stock) || 0;
-      return stock > 0 && !medicine.isStockOut;
-    });
-  }, [medicines]);
+  const {
+    filteredMedicines,
+    isSearching,
+    hasExactMatch,
+    referenceSuggestions,
+    isCrossCompanyFallback,
+  } = useMemo(() => {
+    const trimmedQuery = search.trim();
+
+    // ১. যখন কোনো সার্চ করা হয়নি -> শুধুমাত্র In-Stock ওষুধ দেখাবে (Stock Out হাইড থাকবে)
+    if (!trimmedQuery) {
+      const onlyInStock = medicines.filter((m) => !checkIsStockOut(m));
+      return {
+        filteredMedicines: onlyInStock,
+        isSearching: false,
+        hasExactMatch: true,
+        referenceSuggestions: [],
+        isCrossCompanyFallback: false,
+      };
+    }
+
+    // ২. যখন ইউজার সার্চ করেছে -> In-Stock এবং Stock-Out দুটোই সার্চ রেজাল্টে আসবে
+    const runSearchOnPool = (pool) => {
+      const scored = [];
+      for (const med of pool) {
+        const { score, matchType } = scoreMedicineMatch(med, trimmedQuery);
+        if (score > 0) {
+          scored.push({ med, score, matchType });
+        }
+      }
+
+      scored.sort((a, b) => {
+        // প্রথমে বেশি ম্যাচিং স্কোর
+        if (Math.abs(b.score - a.score) > 0.03) {
+          return b.score - a.score;
+        }
+        // স্কোর সমান হলে In-Stock আগে, Stock-Out পরে
+        const aOut = checkIsStockOut(a.med) ? 1 : 0;
+        const bOut = checkIsStockOut(b.med) ? 1 : 0;
+        if (aOut !== bOut) return aOut - bOut;
+
+        return (a.med.medicineName || "").localeCompare(
+          b.med.medicineName || "",
+        );
+      });
+
+      return scored;
+    };
+
+    let scoredResults = runSearchOnPool(medicines);
+    let crossCompany = false;
+
+    // যদি নির্দিষ্ট কোম্পানি সিলেক্ট করা থাকে এবং তাতে কিছু না পাওয়া যায়, তবে সব কোম্পানির মধ্য থেকে রেফারেন্স দেখাবে
+    if (
+      scoredResults.length === 0 &&
+      selectedCompany &&
+      allCatalog.length > 0
+    ) {
+      scoredResults = runSearchOnPool(allCatalog);
+      if (scoredResults.length > 0) {
+        crossCompany = true;
+      }
+    }
+
+    const exactFound = scoredResults.some((item) => item.matchType === "exact");
+
+    // রেফারেন্স / "Did you mean" সাজেশন নাম (সর্বোচ্চ ৫টি)
+    const seenNames = new Set();
+    const suggestions = [];
+    for (const item of scoredResults) {
+      const name = item.med.medicineName?.trim();
+      if (name && !seenNames.has(name.toLowerCase())) {
+        seenNames.add(name.toLowerCase());
+        suggestions.push({
+          name,
+          isStockOut: checkIsStockOut(item.med),
+          matchType: item.matchType,
+        });
+      }
+      if (suggestions.length >= 5) break;
+    }
+
+    return {
+      filteredMedicines: scoredResults.map((item) => item.med),
+      isSearching: true,
+      hasExactMatch: exactFound,
+      referenceSuggestions: suggestions,
+      isCrossCompanyFallback: crossCompany,
+    };
+  }, [medicines, allCatalog, search, selectedCompany]);
 
   const handleSeeMore = () => {
-    setVisibleLimit(inStockMedicines.length);
+    setVisibleLimit(filteredMedicines.length);
   };
 
-  const displayedMedicines = inStockMedicines.slice(0, visibleLimit);
+  const displayedMedicines = filteredMedicines.slice(0, visibleLimit);
 
   if (loading) {
     return (
@@ -361,11 +640,22 @@ function AllItemMedicine() {
                 type="text"
                 value={search}
                 onChange={handleSearch}
-                placeholder="Search medicine..."
+                placeholder="Search medicine (e.g. Napa, Seclo)..."
                 className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-9 text-xs text-slate-700 shadow-sm outline-none transition focus:border-[#00897b] focus:ring-2 focus:ring-teal-100 sm:text-sm"
               />
-              {searchLoading && (
+              {companyLoading ? (
                 <div className="absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin rounded-full border-2 border-slate-200 border-t-[#00897b]" />
+              ) : (
+                search && (
+                  <button
+                    type="button"
+                    onClick={handleClearSearch}
+                    title="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    <FaTimes className="text-xs" />
+                  </button>
+                )
               )}
             </div>
           </div>
@@ -399,17 +689,82 @@ function AllItemMedicine() {
           </div>
         </div>
 
+        {/* SPELLING REFERENCE / DID YOU MEAN BANNER */}
+        {isSearching && referenceSuggestions.length > 0 && (
+          <div
+            className={`mb-4 rounded-xl border p-3 shadow-xs ${
+              hasExactMatch
+                ? "border-teal-200 bg-teal-50/70"
+                : "border-amber-200 bg-amber-50/80"
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                <FaLightbulb
+                  className={
+                    hasExactMatch ? "text-[#00897b]" : "text-amber-500"
+                  }
+                />
+                {hasExactMatch ? (
+                  <span>Quick References:</span>
+                ) : (
+                  <span>
+                    "{search.trim()}" এর হুবহু মিল পাওয়া যায়নি — আপনি কি এগুলো
+                    খুঁজছেন (Reference)?
+                  </span>
+                )}
+              </div>
+
+              {isCrossCompanyFallback && (
+                <span className="rounded bg-amber-200/70 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                  সব কোম্পানি থেকে রেফারেন্স দেখানো হচ্ছে
+                </span>
+              )}
+            </div>
+
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {referenceSuggestions.map((sug) => (
+                <button
+                  key={sug.name}
+                  type="button"
+                  onClick={() => setSearch(sug.name)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 shadow-2xs transition hover:border-[#00897b] hover:text-[#00897b]"
+                >
+                  <span>{sug.name}</span>
+                  {sug.isStockOut && (
+                    <span className="rounded bg-red-100 px-1 py-0.5 text-[9px] font-extrabold text-red-600">
+                      Stock Out
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* EMPTY STATE */}
         {displayedMedicines.length === 0 && (
           <div className="my-8 rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
             <FaCapsules className="mx-auto text-3xl text-teal-600 mb-2" />
             <h3 className="text-sm font-bold text-slate-700">
-              No in-stock medicines found
+              {isSearching
+                ? `"${search.trim()}" নামে কোনো ওষুধ পাওয়া যায়নি`
+                : "No in-stock medicines found"}
             </h3>
             <p className="mt-1 text-xs text-slate-400">
-              Currently all medicines in this criteria are out of stock. They
-              will appear as soon as restocked.
+              {isSearching
+                ? "দয়া করে অন্য নাম বা কাছাকাছি বানান লিখে চেষ্টা করুন।"
+                : "Currently all medicines in this criteria are out of stock. They will appear as soon as restocked."}
             </p>
+            {isSearching && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                className="mt-4 rounded-lg bg-[#00897b] px-4 py-2 text-xs font-bold text-white hover:bg-[#00796b]"
+              >
+                সব ওষুধ দেখুন
+              </button>
+            )}
           </div>
         )}
 
@@ -417,6 +772,7 @@ function AllItemMedicine() {
         <div className="grid grid-cols-3 gap-2 sm:gap-3 lg:hidden">
           {displayedMedicines.map((medicine) => {
             const stock = Number(medicine.stock) || 0;
+            const isOut = checkIsStockOut(medicine);
             const sellingPrice = Number(medicine.sellingPrice) || 0;
             const mrpPrice = Number(medicine.mrpePrice) || 0;
             const discount =
@@ -431,11 +787,19 @@ function AllItemMedicine() {
             return (
               <div
                 key={medicine._id}
-                className="flex flex-col justify-between overflow-hidden rounded-xl border border-slate-200/90 bg-white p-2 shadow-[0_1px_3px_rgba(0,0,0,0.05)] transition hover:shadow-md"
+                className={`flex flex-col justify-between overflow-hidden rounded-xl border p-2 shadow-[0_1px_3px_rgba(0,0,0,0.05)] transition hover:shadow-md ${
+                  isOut
+                    ? "border-red-200 bg-red-50/30"
+                    : "border-slate-200/90 bg-white"
+                }`}
               >
                 <div>
                   <div className="relative mb-1 flex h-5 items-center justify-between">
-                    {discount > 0 ? (
+                    {isOut ? (
+                      <span className="rounded bg-red-600 px-1.5 py-0.5 text-[8px] font-extrabold text-white">
+                        Stock Out
+                      </span>
+                    ) : discount > 0 ? (
                       <span className="rounded bg-[#22c55e] px-1.5 py-0.5 text-[8px] font-extrabold text-white">
                         {discount}% OFF
                       </span>
@@ -459,7 +823,9 @@ function AllItemMedicine() {
                     <img
                       src={medicine.image || medisin}
                       alt={medicine.medicineName || "Medicine"}
-                      className="h-full w-full object-contain p-1 transition-transform duration-300 hover:scale-105"
+                      className={`h-full w-full object-contain p-1 transition-transform duration-300 hover:scale-105 ${
+                        isOut ? "opacity-60 grayscale-[30%]" : ""
+                      }`}
                       onError={(e) => {
                         e.currentTarget.src = medisin;
                       }}
@@ -483,7 +849,16 @@ function AllItemMedicine() {
                 </div>
 
                 <div className="mt-2 w-full">
-                  {currentQty === 0 ? (
+                  {isOut ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="flex w-full cursor-not-allowed items-center justify-center gap-1 rounded-lg border border-red-200 bg-red-100 py-1.5 text-[10px] font-bold text-red-600"
+                    >
+                      <FaBan className="text-[9px]" />
+                      <span>Stock Out</span>
+                    </button>
+                  ) : currentQty === 0 ? (
                     <button
                       type="button"
                       onClick={() => handleAddToCart(medicine)}
@@ -527,6 +902,7 @@ function AllItemMedicine() {
         <div className="hidden gap-5 lg:grid lg:grid-cols-4">
           {displayedMedicines.map((medicine) => {
             const stock = Number(medicine.stock) || 0;
+            const isOut = checkIsStockOut(medicine);
             const sellingPrice = Number(medicine.sellingPrice) || 0;
             const mrpPrice = Number(medicine.mrpePrice) || 0;
             const discount =
@@ -539,14 +915,20 @@ function AllItemMedicine() {
             return (
               <div
                 key={medicine._id}
-                className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-xl flex flex-col justify-between"
+                className={`overflow-hidden rounded-2xl border shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-xl flex flex-col justify-between ${
+                  isOut
+                    ? "border-red-200 bg-red-50/20"
+                    : "border-slate-200 bg-white"
+                }`}
               >
                 <div>
                   <div className="relative overflow-hidden bg-slate-50">
                     <img
                       src={medicine.image || medisin}
                       alt={medicine.medicineName || "Medicine"}
-                      className="h-52 w-full object-contain p-4 transition duration-500 hover:scale-110"
+                      className={`h-52 w-full object-contain p-4 transition duration-500 hover:scale-110 ${
+                        isOut ? "opacity-60 grayscale-[30%]" : ""
+                      }`}
                       onError={(e) => {
                         e.currentTarget.src = medisin;
                       }}
@@ -554,10 +936,17 @@ function AllItemMedicine() {
                     <span className="absolute left-3 top-3 rounded-full bg-[#00897b] px-3 py-1 text-xs font-bold text-white">
                       {medicine.company || "Medicine"}
                     </span>
-                    {discount > 0 && (
-                      <span className="absolute right-3 top-3 rounded-full bg-[#22c55e] px-2.5 py-1 text-xs font-black text-white">
-                        {discount}% OFF
+
+                    {isOut ? (
+                      <span className="absolute right-3 top-3 rounded-full bg-red-600 px-3 py-1 text-xs font-black text-white shadow">
+                        Stock Out
                       </span>
+                    ) : (
+                      discount > 0 && (
+                        <span className="absolute right-3 top-3 rounded-full bg-[#22c55e] px-2.5 py-1 text-xs font-black text-white">
+                          {discount}% OFF
+                        </span>
+                      )
                     )}
                   </div>
 
@@ -585,7 +974,16 @@ function AllItemMedicine() {
                 </div>
 
                 <div className="p-4 pt-0">
-                  {currentQty === 0 ? (
+                  {isOut ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-100 py-3 text-sm font-bold text-red-600"
+                    >
+                      <FaBan className="text-xs" />
+                      <span>Stock Out</span>
+                    </button>
+                  ) : currentQty === 0 ? (
                     <button
                       type="button"
                       onClick={() => handleAddToCart(medicine)}
@@ -623,7 +1021,7 @@ function AllItemMedicine() {
         </div>
 
         {/* SEE MORE */}
-        {visibleLimit < inStockMedicines.length && (
+        {visibleLimit < filteredMedicines.length && (
           <div className="mt-8 flex flex-col items-center justify-center pb-6">
             <button
               type="button"
