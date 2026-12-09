@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from "react";
+import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import Swal from "sweetalert2";
 import {
@@ -41,7 +42,7 @@ const phoneticNormalize = (str = "") =>
     .replace(/c/g, "k")
     .replace(/ee/g, "i")
     .replace(/oo/g, "u")
-    .replace(/([a-z])\1+/g, "$1") // ডাবল অক্ষর কমানো (nappa -> napa)
+    .replace(/([a-z])\1+/g, "$1")
     .replace(/\s+/g, "");
 
 // Levenshtein Edit Distance
@@ -68,7 +69,7 @@ const getEditDistance = (a = "", b = "") => {
   return dp[m][n];
 };
 
-// Similarity score (0 to 1)
+// Token Similarity (0 to 1)
 const getTokenSimilarity = (queryToken, targetToken) => {
   if (!queryToken || !targetToken) return 0;
   if (targetToken === queryToken) return 1;
@@ -79,7 +80,6 @@ const getTokenSimilarity = (queryToken, targetToken) => {
   const dist = getEditDistance(queryToken, targetToken);
   const ratio = 1 - dist / maxLen;
 
-  // বড় শব্দের শুরুতে মিল থাকলে বাড়তি বোনাস
   const prefixLen = Math.min(3, queryToken.length, targetToken.length);
   const prefixBonus =
     prefixLen >= 2 &&
@@ -90,7 +90,7 @@ const getTokenSimilarity = (queryToken, targetToken) => {
   return Math.min(1, ratio + prefixBonus);
 };
 
-// Bigram (Dice) Similarity for swapped/missing letters (e.g., sergl -> sergel)
+// Bigram (Dice) Similarity
 const getBigramSimilarity = (a = "", b = "") => {
   const s1 = a.replace(/\s+/g, "");
   const s2 = b.replace(/\s+/g, "");
@@ -114,7 +114,7 @@ const getBigramSimilarity = (a = "", b = "") => {
   return (2 * matches) / (s1.length + s2.length - 2);
 };
 
-// একটি ওষুধ সার্চ কোয়েরির সাথে কতটা মেলে তার স্কোর বের করা
+// ওষুধের সাথে সার্চ কোয়েরির মিলের স্কোর
 const scoreMedicineMatch = (medicine, rawQuery) => {
   const qNorm = normalizeText(rawQuery);
   if (!qNorm) return { score: 0, matchType: "none" };
@@ -137,7 +137,7 @@ const scoreMedicineMatch = (medicine, rawQuery) => {
     return { score: 0.86, matchType: "exact" };
   }
 
-  // ২. Phonetic Match (যেমন: seklo -> Seclo, nafa/nappa -> Napa)
+  // ২. Phonetic Match (যেমন: seklo -> Seclo, nappa -> Napa)
   if (qPhonetic.length >= 2) {
     if (namePhonetic === qPhonetic) {
       return { score: 0.84, matchType: "fuzzy" };
@@ -153,7 +153,7 @@ const scoreMedicineMatch = (medicine, rawQuery) => {
     }
   }
 
-  // ৩. Token-by-Token Edit Distance + Bigram Match (বানান ভুলের জন্য)
+  // ৩. Token-by-Token Edit Distance + Bigram Match
   const targetTokens = [
     ...nameNorm.split(" "),
     ...genericNorm.split(" "),
@@ -196,12 +196,10 @@ const scoreMedicineMatch = (medicine, rawQuery) => {
     fullPhoneticDist * 0.9,
   );
 
-  // কোম্পানি নামে ম্যাচ (হালকা প্রায়োরিটি)
   if (companyNorm && companyNorm.includes(qNorm)) {
     return { score: Math.max(0.65, finalFuzzyScore), matchType: "fuzzy" };
   }
 
-  // থ্রেশহোল্ড: ০.৫৫ বা তার বেশি হলে রেফারেন্স হিসেবে ধরবে
   if (finalFuzzyScore >= 0.55) {
     return { score: finalFuzzyScore, matchType: "fuzzy" };
   }
@@ -212,6 +210,7 @@ const scoreMedicineMatch = (medicine, rawQuery) => {
 function AllItemMedicine() {
   const { user } = useAuth();
   const { addToCart, cart, updateQuantity, removeFromCart } = useCart();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // =====================================================
   // API URL
@@ -224,18 +223,20 @@ function AllItemMedicine() {
   // STATES
   // =====================================================
   const [medicines, setMedicines] = useState([]);
-  const [allCatalog, setAllCatalog] = useState([]); // রেফারেন্স ও ফাজি সার্চের জন্য ফুল লিস্ট
+  const [allCatalog, setAllCatalog] = useState([]);
   const [loading, setLoading] = useState(true);
   const [companyLoading, setCompanyLoading] = useState(false);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("search") || "");
   const [selectedCompany, setSelectedCompany] = useState("");
 
   // প্রতিটি প্রোডাক্টের কার্ট কোয়ান্টিটি ট্র্যাক করার স্টেট
   const [cartQuantities, setCartQuantities] = useState({});
   const [wishlist, setWishlist] = useState({});
 
-  // প্রথমে ১২টি প্রোডাক্ট দেখানোর লিমিট
-  const [visibleLimit, setVisibleLimit] = useState(12);
+  // প্রথমে ১২টি প্রোডাক্ট দেখানোর লিমিট (সার্চ থাকলে ২৪টি)
+  const [visibleLimit, setVisibleLimit] = useState(() =>
+    searchParams.get("search") ? 24 : 12,
+  );
   const cancelSourceRef = useRef(null);
 
   // =====================================================
@@ -255,7 +256,16 @@ function AllItemMedicine() {
   ];
 
   // =====================================================
-  // LOAD MEDICINES (সার্চ ছাড়া সব ডেটা এনে রাখি যাতে বানান ভুলেও রেফারেন্স পাওয়া যায়)
+  // URL ?search= প্যারামিটারের সাথে সিঙ্ক (Navbar থেকে সার্চ করলে অটো ফিল্টার হবে)
+  // =====================================================
+  useEffect(() => {
+    const q = searchParams.get("search") || "";
+    setSearch(q);
+    setVisibleLimit(q.trim() ? 24 : 12);
+  }, [searchParams]);
+
+  // =====================================================
+  // LOAD MEDICINES
   // =====================================================
   const loadMedicine = async (
     companyValue = selectedCompany,
@@ -295,7 +305,7 @@ function AllItemMedicine() {
       if (!companyValue) {
         setAllCatalog(medicineData);
       }
-      setVisibleLimit(12);
+      setVisibleLimit((searchParams.get("search") || "").trim() ? 24 : 12);
     } catch (error) {
       if (axios.isCancel(error)) return;
 
@@ -355,13 +365,26 @@ function AllItemMedicine() {
   };
 
   const handleSearch = (e) => {
-    setSearch(e.target.value);
+    const val = e.target.value;
+    setSearch(val);
     setVisibleLimit(24);
+    if (!val.trim() && searchParams.get("search")) {
+      setSearchParams({});
+    }
   };
 
   const handleClearSearch = () => {
     setSearch("");
     setVisibleLimit(12);
+    if (searchParams.get("search")) {
+      setSearchParams({});
+    }
+  };
+
+  const handleSelectReference = (refName) => {
+    setSearch(refName);
+    setVisibleLimit(24);
+    setSearchParams({ search: refName });
   };
 
   const toggleWishlist = (medicineId) => {
@@ -512,7 +535,7 @@ function AllItemMedicine() {
   } = useMemo(() => {
     const trimmedQuery = search.trim();
 
-    // ১. যখন কোনো সার্চ করা হয়নি -> শুধুমাত্র In-Stock ওষুধ দেখাবে (Stock Out হাইড থাকবে)
+    // ১. সার্চ না করলে শুধুমাত্র In-Stock ওষুধ দেখাবে (Stock Out হাইড থাকবে)
     if (!trimmedQuery) {
       const onlyInStock = medicines.filter((m) => !checkIsStockOut(m));
       return {
@@ -524,7 +547,7 @@ function AllItemMedicine() {
       };
     }
 
-    // ২. যখন ইউজার সার্চ করেছে -> In-Stock এবং Stock-Out দুটোই সার্চ রেজাল্টে আসবে
+    // ২. সার্চ করলে In-Stock ও Stock-Out দুটোই দেখাবে (ভুল বানানসহ)
     const runSearchOnPool = (pool) => {
       const scored = [];
       for (const med of pool) {
@@ -535,11 +558,9 @@ function AllItemMedicine() {
       }
 
       scored.sort((a, b) => {
-        // প্রথমে বেশি ম্যাচিং স্কোর
         if (Math.abs(b.score - a.score) > 0.03) {
           return b.score - a.score;
         }
-        // স্কোর সমান হলে In-Stock আগে, Stock-Out পরে
         const aOut = checkIsStockOut(a.med) ? 1 : 0;
         const bOut = checkIsStockOut(b.med) ? 1 : 0;
         if (aOut !== bOut) return aOut - bOut;
@@ -555,7 +576,6 @@ function AllItemMedicine() {
     let scoredResults = runSearchOnPool(medicines);
     let crossCompany = false;
 
-    // যদি নির্দিষ্ট কোম্পানি সিলেক্ট করা থাকে এবং তাতে কিছু না পাওয়া যায়, তবে সব কোম্পানির মধ্য থেকে রেফারেন্স দেখাবে
     if (
       scoredResults.length === 0 &&
       selectedCompany &&
@@ -569,7 +589,6 @@ function AllItemMedicine() {
 
     const exactFound = scoredResults.some((item) => item.matchType === "exact");
 
-    // রেফারেন্স / "Did you mean" সাজেশন নাম (সর্বোচ্চ ৫টি)
     const seenNames = new Set();
     const suggestions = [];
     for (const item of scoredResults) {
@@ -709,8 +728,8 @@ function AllItemMedicine() {
                   <span>Quick References:</span>
                 ) : (
                   <span>
-                    "{search.trim()}" এর হুবহু মিল পাওয়া যায়নি — আপনি কি এগুলো
-                    খুঁজছেন (Reference)?
+                    &quot;{search.trim()}&quot; এর হুবহু মিল পাওয়া যায়নি — আপনি
+                    কি এগুলো খুঁজছেন (Reference)?
                   </span>
                 )}
               </div>
@@ -727,7 +746,7 @@ function AllItemMedicine() {
                 <button
                   key={sug.name}
                   type="button"
-                  onClick={() => setSearch(sug.name)}
+                  onClick={() => handleSelectReference(sug.name)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 shadow-2xs transition hover:border-[#00897b] hover:text-[#00897b]"
                 >
                   <span>{sug.name}</span>
