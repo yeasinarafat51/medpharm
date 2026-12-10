@@ -199,11 +199,17 @@ export default function OrderList() {
 
     return {
       cycleKey,
-      cycleLabel: `${formatShort(cycleStart)} ২:০০ PM – ${formatShort(cycleEnd)} ২:০০ PM`,
+      cycleStartMs: cycleStart.getTime(),
+      dayNum: day,
+      monthShort: cycleStart
+        .toLocaleDateString("en-GB", { month: "short" })
+        .toUpperCase(),
+      cycleLabel: `${formatShort(cycleStart)} ২:০০ PM → ${formatShort(cycleEnd)} ২:০০ PM`,
       cycleDisplayTitle: cycleStart.toLocaleDateString("bn-BD", {
         weekday: "long",
         day: "numeric",
-        month: "short",
+        month: "long",
+        year: "numeric",
       }),
     };
   };
@@ -213,7 +219,8 @@ export default function OrderList() {
   // =========================================================================
   const consolidatedDayList = useMemo(() => {
     const now = new Date();
-    const activeCycleKey = get24HrCycleInfo(now).cycleKey;
+    const activeCycleInfo = get24HrCycleInfo(now);
+    const activeCycleKey = activeCycleInfo.cycleKey;
     const thirtyDaysAgoMs = now.getTime() - 30 * 24 * 60 * 60 * 1000;
 
     const recentOrders = orders.filter(
@@ -224,12 +231,32 @@ export default function OrderList() {
 
     recentOrders.forEach((order, ordIdx) => {
       const orderDate = parseOrderDate(order);
-      const { cycleKey, cycleLabel, cycleDisplayTitle } =
-        get24HrCycleInfo(orderDate);
+      const {
+        cycleKey,
+        cycleStartMs,
+        dayNum,
+        monthShort,
+        cycleLabel,
+        cycleDisplayTitle,
+      } = get24HrCycleInfo(orderDate);
 
       if (!dayPharmacyMap[cycleKey]) {
+        const diffDays = Math.round(
+          (activeCycleInfo.cycleStartMs - cycleStartMs) / (24 * 60 * 60 * 1000),
+        );
+        const relativeTag =
+          diffDays === 0
+            ? "আজ · চলতি শিফট"
+            : diffDays === 1
+              ? "গতকাল"
+              : `${diffDays} দিন আগে`;
+
         dayPharmacyMap[cycleKey] = {
           cycleKey,
+          dayNum,
+          monthShort,
+          relativeTag,
+          diffDays,
           dateLabel: cycleDisplayTitle,
           cycleLabel,
           isCurrentCycle: cycleKey === activeCycleKey,
@@ -393,6 +420,10 @@ export default function OrderList() {
 
         return {
           dateKey: cycleKey,
+          dayNum: item.dayNum,
+          monthShort: item.monthShort,
+          relativeTag: item.relativeTag,
+          diffDays: item.diffDays,
           dateLabel: item.dateLabel,
           cycleLabel: item.cycleLabel,
           isCurrentCycle: item.isCurrentCycle,
@@ -692,17 +723,17 @@ export default function OrderList() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50/70">
+    <div className="min-h-screen bg-slate-100/70">
       <div className="mx-auto max-w-6xl px-3 py-6 sm:px-6 space-y-5">
         {/* 1. CLEAN TOP BAR */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl bg-white p-5 border border-slate-200/90 shadow-2xs">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl bg-white p-5 border border-slate-200 shadow-2xs">
           <div>
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
               অর্ডার ও ইনভয়েস ম্যানেজমেন্ট
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              আলাদা Gmail অনুযায়ী অর্ডার, পেমেন্ট ও ডেলিভারি স্ট্যাটাস এবং
-              আলাদা/একসাথে ইনভয়েস প্রিন্ট
+              দিন অনুযায়ী হাইলাইট করা অর্ডার, Gmail ভিত্তিক আলাদা তালিকা এবং
+              একসাথে/আলাদা ইনভয়েস প্রিন্ট
             </p>
           </div>
 
@@ -733,9 +764,9 @@ export default function OrderList() {
           </div>
         </div>
 
-        {/* 2. CLEAN COMPACT SUMMARY STRIP */}
+        {/* 2. COMPACT SUMMARY STRIP */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-2xl bg-white border border-slate-200/90 px-4 py-3">
+          <div className="rounded-2xl bg-white border border-slate-200 px-4 py-3">
             <span className="text-[11px] font-bold text-slate-400">
               মোট অর্ডার ({summaryStats.totalOrders} টি)
             </span>
@@ -744,7 +775,7 @@ export default function OrderList() {
             </p>
           </div>
 
-          <div className="rounded-2xl bg-white border border-slate-200/90 px-4 py-3">
+          <div className="rounded-2xl bg-white border border-slate-200 px-4 py-3">
             <span className="text-[11px] font-bold text-emerald-600">
               পরিশোধিত (Paid)
             </span>
@@ -753,7 +784,7 @@ export default function OrderList() {
             </p>
           </div>
 
-          <div className="rounded-2xl bg-white border border-slate-200/90 px-4 py-3">
+          <div className="rounded-2xl bg-white border border-slate-200 px-4 py-3">
             <span className="text-[11px] font-bold text-rose-500">
               মোট বাকি (Due)
             </span>
@@ -762,17 +793,17 @@ export default function OrderList() {
             </p>
           </div>
 
-          <div className="rounded-2xl bg-white border border-slate-200/90 px-4 py-3 flex flex-col justify-center">
+          <div className="rounded-2xl bg-white border border-slate-200 px-4 py-3 flex flex-col justify-center">
             <span className="text-[11px] font-bold text-slate-400">
-              অ্যাক্টিভ শিফট
+              মোট দিন
             </span>
             <p className="mt-0.5 text-sm font-extrabold text-slate-800">
-              {consolidatedDayList.length} টি দিন
+              {consolidatedDayList.length} টি দিনের হিসাব
             </p>
           </div>
         </div>
 
-        {/* 3. SIMPLE FILTER & SEARCH BAR */}
+        {/* 3. FILTER & SEARCH BAR */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
@@ -818,7 +849,7 @@ export default function OrderList() {
           </div>
         </div>
 
-        {/* 4. ORDER LIST BY DAY (CLEAN CARD LAYOUT) */}
+        {/* 4. DAY-BY-DAY HIGHLIGHTED ORDER BLOCKS */}
         {loading ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center">
             <div className="mx-auto h-9 w-9 animate-spin rounded-full border-4 border-slate-200 border-t-emerald-600" />
@@ -837,394 +868,470 @@ export default function OrderList() {
             </p>
           </div>
         ) : (
-          <div className="space-y-6">
-            {consolidatedDayList.map((day) => (
-              <section key={day.dateKey} className="space-y-3">
-                {/* Clean Shift Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-sm font-black text-slate-800">
-                      {day.dateLabel}
-                    </h2>
-                    <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-bold text-slate-600">
-                      {day.cycleLabel}
-                    </span>
-                    {day.isCurrentCycle && (
-                      <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700">
-                        চলতি শিফট
-                      </span>
-                    )}
-                  </div>
+          <div className="space-y-8">
+            {consolidatedDayList.map((day) => {
+              const isToday = day.isCurrentCycle;
+              const isYesterday = day.diffDays === 1;
 
-                  <div className="flex items-center gap-3 text-xs font-bold tabular-nums">
-                    <span className="text-slate-600">
-                      বিক্রি:{" "}
-                      <strong className="text-slate-900">
-                        ৳{day.dailyTotalSales.toLocaleString()}
-                      </strong>
-                    </span>
-                    <span className="text-emerald-700">
-                      আদায়: ৳{day.dailyTotalPaid.toLocaleString()}
-                    </span>
-                    {day.dailyTotalDue > 0 && (
-                      <span className="text-rose-600">
-                        বাকি: ৳{day.dailyTotalDue.toLocaleString()}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Pharmacy Cards */}
-                <div className="space-y-3">
-                  {day.pharmacies.map((pharmacy) => {
-                    const isExpanded = !!expandedRows[pharmacy.rowUniqueKey];
-                    const isPaid = pharmacy.dueAmount <= 0;
-                    const isDelivered = pharmacy.deliveryStatus === "Delivered";
-                    const groupBusy =
-                      busyKey === `paid-${pharmacy.rowUniqueKey}` ||
-                      busyKey === `del-${pharmacy.rowUniqueKey}`;
-
-                    return (
+              return (
+                <section
+                  key={day.dateKey}
+                  className={`rounded-3xl border-2 overflow-hidden shadow-sm transition ${
+                    isToday
+                      ? "border-emerald-500/70 bg-emerald-50/30 ring-4 ring-emerald-500/10"
+                      : isYesterday
+                        ? "border-indigo-300/80 bg-indigo-50/20"
+                        : "border-slate-300/80 bg-white"
+                  }`}
+                >
+                  {/* HIGHLIGHTED DAY BANNER */}
+                  <div
+                    className={`px-4 py-4 sm:px-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                      isToday
+                        ? "bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 text-white"
+                        : isYesterday
+                          ? "bg-gradient-to-r from-slate-800 via-indigo-900 to-slate-800 text-white"
+                          : "bg-gradient-to-r from-slate-800 to-slate-900 text-white"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5">
+                      {/* Mini Calendar Date Box */}
                       <div
-                        key={pharmacy.rowUniqueKey}
-                        className="rounded-2xl border border-slate-200/90 bg-white shadow-2xs transition hover:border-slate-300 overflow-hidden"
+                        className={`flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-2xl font-black leading-none shadow-sm ${
+                          isToday
+                            ? "bg-white text-emerald-800"
+                            : "bg-white/15 text-white border border-white/20"
+                        }`}
                       >
-                        {/* Main Card Content */}
-                        <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                          {/* Left: Pharmacy + Gmail + Phone */}
-                          <div className="space-y-1.5 min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="text-base font-black text-slate-900">
-                                {pharmacy.pharmacyName}
-                              </h3>
-                              <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
-                                {pharmacy.orderCount} টি অর্ডার
-                              </span>
-                            </div>
+                        <span className="text-lg">{day.dayNum}</span>
+                        <span className="text-[9px] tracking-wider uppercase mt-0.5 opacity-80">
+                          {day.monthShort}
+                        </span>
+                      </div>
 
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
-                              <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-600">
-                                <FaEnvelope className="text-[11px]" />
-                                <span>{pharmacy.email || "Gmail নেই"}</span>
-                              </span>
-                              <span className="inline-flex items-center gap-1">
-                                <FaPhoneAlt className="text-[10px] text-slate-400" />
-                                <span>{pharmacy.phone}</span>
-                              </span>
-                            </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wide ${
+                              isToday
+                                ? "bg-amber-300 text-slate-950"
+                                : isYesterday
+                                  ? "bg-indigo-400 text-slate-950"
+                                  : "bg-white/20 text-white"
+                            }`}
+                          >
+                            {day.relativeTag}
+                          </span>
+                          <span className="rounded-full bg-black/25 px-2.5 py-0.5 text-[10px] font-bold text-white/90">
+                            ⏰ {day.cycleLabel}
+                          </span>
+                        </div>
 
-                            {pharmacy.dueNote && (
-                              <p className="text-[11px] font-medium text-amber-700 bg-amber-50 inline-block px-2 py-0.5 rounded-md">
-                                নোট: {pharmacy.dueNote}
-                              </p>
-                            )}
-                          </div>
+                        <h2 className="mt-1 text-base sm:text-lg font-black tracking-tight text-white">
+                          {day.dateLabel}
+                        </h2>
+                        <p className="text-[11px] text-white/75 font-medium">
+                          {day.pharmacies.length} টি ফার্মেসি ·{" "}
+                          {day.dailyTotalOrders} টি অর্ডার
+                        </p>
+                      </div>
+                    </div>
 
-                          {/* Right: Financials + Simple Action Controls */}
-                          <div className="flex flex-col sm:flex-row sm:items-center gap-4 lg:gap-6">
-                            {/* Clean Numbers */}
-                            <div className="flex items-center gap-5 tabular-nums border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100">
-                              <div>
-                                <span className="block text-[10px] font-bold text-slate-400">
-                                  মোট বিল
-                                </span>
-                                <span className="text-sm font-black text-slate-900">
-                                  ৳{pharmacy.grandTotal.toLocaleString()}
+                    {/* Daily Totals Highlight Pills */}
+                    <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+                      <div className="rounded-xl bg-white/15 border border-white/15 px-3.5 py-2 backdrop-blur-xs">
+                        <span className="block text-[10px] font-bold text-white/75">
+                          দিনের মোট বিক্রি
+                        </span>
+                        <span className="text-sm font-black text-white">
+                          ৳ {day.dailyTotalSales.toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="rounded-xl bg-emerald-400/20 border border-emerald-300/30 px-3.5 py-2">
+                        <span className="block text-[10px] font-bold text-emerald-100">
+                          দিনের আদায়
+                        </span>
+                        <span className="text-sm font-black text-emerald-200">
+                          ৳ {day.dailyTotalPaid.toLocaleString()}
+                        </span>
+                      </div>
+
+                      {day.dailyTotalDue > 0 ? (
+                        <div className="rounded-xl bg-rose-500/30 border border-rose-300/40 px-3.5 py-2">
+                          <span className="block text-[10px] font-bold text-rose-100">
+                            দিনের বাকি
+                          </span>
+                          <span className="text-sm font-black text-white">
+                            ৳ {day.dailyTotalDue.toLocaleString()}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl bg-white/10 border border-white/15 px-3.5 py-2">
+                          <span className="block text-[10px] font-bold text-emerald-100">
+                            হিসাব
+                          </span>
+                          <span className="text-xs font-black text-emerald-200">
+                            সব ক্লিয়ার ✓
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Pharmacy Cards Inside This Day */}
+                  <div className="p-3 sm:p-5 space-y-3 bg-slate-50/60">
+                    {day.pharmacies.map((pharmacy) => {
+                      const isExpanded = !!expandedRows[pharmacy.rowUniqueKey];
+                      const isPaid = pharmacy.dueAmount <= 0;
+                      const isDelivered =
+                        pharmacy.deliveryStatus === "Delivered";
+                      const groupBusy =
+                        busyKey === `paid-${pharmacy.rowUniqueKey}` ||
+                        busyKey === `del-${pharmacy.rowUniqueKey}`;
+
+                      return (
+                        <div
+                          key={pharmacy.rowUniqueKey}
+                          className={`rounded-2xl border bg-white shadow-2xs transition overflow-hidden ${
+                            isToday
+                              ? "border-emerald-200/80 hover:border-emerald-400"
+                              : "border-slate-200/90 hover:border-slate-300"
+                          }`}
+                        >
+                          {/* Main Card Content */}
+                          <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                            {/* Left: Pharmacy + Gmail + Phone */}
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-base font-black text-slate-900">
+                                  {pharmacy.pharmacyName}
+                                </h3>
+                                <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                                  {pharmacy.orderCount} টি অর্ডার
                                 </span>
                               </div>
-                              <div>
-                                <span className="block text-[10px] font-bold text-emerald-600">
-                                  পরিশোধিত
+
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-600">
+                                  <FaEnvelope className="text-[11px]" />
+                                  <span>{pharmacy.email || "Gmail নেই"}</span>
                                 </span>
-                                <span className="text-sm font-bold text-emerald-700">
-                                  ৳{pharmacy.paidAmount.toLocaleString()}
-                                </span>
-                              </div>
-                              <div>
-                                <span className="block text-[10px] font-bold text-rose-500">
-                                  বাকি
-                                </span>
-                                <span
-                                  className={`text-sm font-black ${
-                                    isPaid
-                                      ? "text-emerald-600"
-                                      : "text-rose-600"
-                                  }`}
-                                >
-                                  {isPaid
-                                    ? "৳0"
-                                    : `৳${pharmacy.dueAmount.toLocaleString()}`}
+                                <span className="inline-flex items-center gap-1">
+                                  <FaPhoneAlt className="text-[10px] text-slate-400" />
+                                  <span>{pharmacy.phone}</span>
                                 </span>
                               </div>
+
+                              {pharmacy.dueNote && (
+                                <p className="text-[11px] font-medium text-amber-700 bg-amber-50 inline-block px-2 py-0.5 rounded-md">
+                                  নোট: {pharmacy.dueNote}
+                                </p>
+                              )}
                             </div>
 
-                            {/* Clean Single-Click Buttons */}
-                            <div className="flex flex-wrap items-center gap-2">
-                              {isPaid ? (
-                                <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-bold text-emerald-700">
-                                  <FaCheckCircle className="text-[11px]" />
-                                  <span>Paid</span>
-                                </span>
-                              ) : (
+                            {/* Right: Financials + Action Controls */}
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-4 lg:gap-6">
+                              {/* Clean Numbers */}
+                              <div className="flex items-center gap-5 tabular-nums border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100">
+                                <div>
+                                  <span className="block text-[10px] font-bold text-slate-400">
+                                    মোট বিল
+                                  </span>
+                                  <span className="text-sm font-black text-slate-900">
+                                    ৳{pharmacy.grandTotal.toLocaleString()}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="block text-[10px] font-bold text-emerald-600">
+                                    পরিশোধিত
+                                  </span>
+                                  <span className="text-sm font-bold text-emerald-700">
+                                    ৳{pharmacy.paidAmount.toLocaleString()}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="block text-[10px] font-bold text-rose-500">
+                                    বাকি
+                                  </span>
+                                  <span
+                                    className={`text-sm font-black ${
+                                      isPaid
+                                        ? "text-emerald-600"
+                                        : "text-rose-600"
+                                    }`}
+                                  >
+                                    {isPaid
+                                      ? "৳0"
+                                      : `৳${pharmacy.dueAmount.toLocaleString()}`}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Clean Single-Click Buttons */}
+                              <div className="flex flex-wrap items-center gap-2">
+                                {isPaid ? (
+                                  <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-bold text-emerald-700">
+                                    <FaCheckCircle className="text-[11px]" />
+                                    <span>Paid</span>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={groupBusy}
+                                    onClick={() =>
+                                      handleQuickAction(
+                                        pharmacy.orders,
+                                        "mark-paid",
+                                        pharmacy.pharmacyName,
+                                        `paid-${pharmacy.rowUniqueKey}`,
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition cursor-pointer disabled:opacity-50"
+                                  >
+                                    <FaCheckCircle className="text-[11px]" />
+                                    <span>Paid করুন</span>
+                                  </button>
+                                )}
+
                                 <button
                                   type="button"
                                   disabled={groupBusy}
                                   onClick={() =>
                                     handleQuickAction(
                                       pharmacy.orders,
-                                      "mark-paid",
+                                      "toggle-delivered",
                                       pharmacy.pharmacyName,
-                                      `paid-${pharmacy.rowUniqueKey}`,
+                                      `del-${pharmacy.rowUniqueKey}`,
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition cursor-pointer disabled:opacity-50"
+                                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                                    isDelivered
+                                      ? "bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100"
+                                      : "bg-slate-100 hover:bg-sky-600 hover:text-white text-slate-700"
+                                  }`}
+                                  title={
+                                    isDelivered
+                                      ? "ক্লিক করলে Pending হবে"
+                                      : "ক্লিক করলে Delivered হবে"
+                                  }
                                 >
-                                  <FaCheckCircle className="text-[11px]" />
-                                  <span>Paid করুন</span>
+                                  <FaTruck className="text-[11px]" />
+                                  <span>
+                                    {isDelivered ? "Delivered ✓" : "Delivered"}
+                                  </span>
                                 </button>
-                              )}
 
-                              <button
-                                type="button"
-                                disabled={groupBusy}
-                                onClick={() =>
-                                  handleQuickAction(
-                                    pharmacy.orders,
-                                    "toggle-delivered",
-                                    pharmacy.pharmacyName,
-                                    `del-${pharmacy.rowUniqueKey}`,
-                                  )
-                                }
-                                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
-                                  isDelivered
-                                    ? "bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100"
-                                    : "bg-slate-100 hover:bg-sky-600 hover:text-white text-slate-700"
-                                }`}
-                                title={
-                                  isDelivered
-                                    ? "ক্লিক করলে Pending হবে"
-                                    : "ক্লিক করলে Delivered হবে"
-                                }
-                              >
-                                <FaTruck className="text-[11px]" />
-                                <span>
-                                  {isDelivered ? "Delivered ✓" : "Delivered"}
-                                </span>
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditDue(pharmacy)}
+                                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-600 cursor-pointer"
+                                  title="আংশিক পেমেন্ট বা নোট লিখুন"
+                                >
+                                  <FaEdit className="text-[11px]" />
+                                </button>
 
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditDue(pharmacy)}
-                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-600 cursor-pointer"
-                                title="আংশিক পেমেন্ট বা নোট লিখুন"
-                              >
-                                <FaEdit className="text-[11px]" />
-                              </button>
+                                <Link
+                                  to={`/dashboard/invoice/${
+                                    pharmacy.orderIds?.[0] ||
+                                    pharmacy.pharmacyKey
+                                  }`}
+                                  state={buildInvoiceState(pharmacy)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-1.5 text-xs font-bold text-white transition"
+                                >
+                                  <FaPrint className="text-[11px]" />
+                                  <span>
+                                    {pharmacy.orderCount > 1
+                                      ? "একসাথে প্রিন্ট"
+                                      : "ইনভয়েস"}
+                                  </span>
+                                </Link>
 
-                              {/* Combined Print */}
-                              <Link
-                                to={`/dashboard/invoice/${
-                                  pharmacy.orderIds?.[0] || pharmacy.pharmacyKey
-                                }`}
-                                state={buildInvoiceState(pharmacy)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-1.5 text-xs font-bold text-white transition"
-                              >
-                                <FaPrint className="text-[11px]" />
-                                <span>
-                                  {pharmacy.orderCount > 1
-                                    ? "একসাথে প্রিন্ট"
-                                    : "ইনভয়েস"}
-                                </span>
-                              </Link>
-
-                              {/* বিস্তারিত / আলাদা অর্ডার টগল বাটন */}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  toggleExpandRow(pharmacy.rowUniqueKey)
-                                }
-                                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                                  isExpanded
-                                    ? "border-indigo-600 bg-indigo-600 text-white"
-                                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                                }`}
-                              >
-                                <span>
-                                  {pharmacy.orderCount > 1
-                                    ? `আলাদা (${pharmacy.orderCount})`
-                                    : "বিস্তারিত"}
-                                </span>
-                                {isExpanded ? (
-                                  <FaChevronUp className="text-[10px]" />
-                                ) : (
-                                  <FaChevronDown className="text-[10px]" />
-                                )}
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    toggleExpandRow(pharmacy.rowUniqueKey)
+                                  }
+                                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                                    isExpanded
+                                      ? "border-indigo-600 bg-indigo-600 text-white"
+                                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                                  }`}
+                                >
+                                  <span>
+                                    {pharmacy.orderCount > 1
+                                      ? `আলাদা (${pharmacy.orderCount})`
+                                      : "বিস্তারিত"}
+                                  </span>
+                                  {isExpanded ? (
+                                    <FaChevronUp className="text-[10px]" />
+                                  ) : (
+                                    <FaChevronDown className="text-[10px]" />
+                                  )}
+                                </button>
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        {/* =================================================
-                            EXPANDED: প্রতিটি অর্ডারের বিস্তারিত ও আলাদা ইনভয়েস
-                        ================================================= */}
-                        {isExpanded && (
-                          <div className="border-t border-slate-200 bg-slate-50/80 px-4 py-3.5 sm:px-5 space-y-2.5">
-                            {pharmacy.orders.map((ord, idx) => {
-                              const ordPaid = ord.dueAmount <= 0;
-                              const ordDelivered =
-                                ord.deliveryStatus === "Delivered";
-                              const ordBusy =
-                                busyKey === `s-paid-${ord._id}` ||
-                                busyKey === `s-del-${ord._id}`;
-                              const itemsList = Array.isArray(ord.items)
-                                ? ord.items
-                                : [];
+                          {/* EXPANDED: প্রতিটি অর্ডারের বিস্তারিত ও আলাদা ইনভয়েস */}
+                          {isExpanded && (
+                            <div className="border-t border-slate-200 bg-slate-50/80 px-4 py-3.5 sm:px-5 space-y-2.5">
+                              {pharmacy.orders.map((ord, idx) => {
+                                const ordPaid = ord.dueAmount <= 0;
+                                const ordDelivered =
+                                  ord.deliveryStatus === "Delivered";
+                                const ordBusy =
+                                  busyKey === `s-paid-${ord._id}` ||
+                                  busyKey === `s-del-${ord._id}`;
+                                const itemsList = Array.isArray(ord.items)
+                                  ? ord.items
+                                  : [];
 
-                              return (
-                                <div
-                                  key={ord._id}
-                                  className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5 shadow-2xs"
-                                >
-                                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-                                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                                      <span className="rounded-md bg-slate-900 px-1.5 py-0.5 text-[10px] font-black text-white">
-                                        #{idx + 1}
-                                      </span>
-                                      <span className="font-mono font-bold text-slate-800">
-                                        {ord.invoiceNo}
-                                      </span>
-                                      <span className="text-[11px] text-slate-400">
-                                        {ord.parsedDate.toLocaleString(
-                                          "en-GB",
-                                          {
-                                            day: "2-digit",
-                                            month: "short",
-                                            hour: "2-digit",
-                                            minute: "2-digit",
-                                            hour12: true,
-                                          },
-                                        )}
-                                      </span>
-                                    </div>
-
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="text-xs font-black text-slate-900 tabular-nums mr-1">
-                                        ৳{ord.grandTotal.toLocaleString()}
-                                        {ord.dueAmount > 0 && (
-                                          <span className="ml-1.5 text-[11px] font-bold text-rose-600">
-                                            (বাকি ৳
-                                            {ord.dueAmount.toLocaleString()})
-                                          </span>
-                                        )}
-                                      </span>
-
-                                      {ordPaid ? (
-                                        <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
-                                          Paid ✓
+                                return (
+                                  <div
+                                    key={ord._id}
+                                    className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5 shadow-2xs"
+                                  >
+                                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                                        <span className="rounded-md bg-slate-900 px-1.5 py-0.5 text-[10px] font-black text-white">
+                                          #{idx + 1}
                                         </span>
-                                      ) : (
+                                        <span className="font-mono font-bold text-slate-800">
+                                          {ord.invoiceNo}
+                                        </span>
+                                        <span className="text-[11px] text-slate-400">
+                                          {ord.parsedDate.toLocaleString(
+                                            "en-GB",
+                                            {
+                                              day: "2-digit",
+                                              month: "short",
+                                              hour: "2-digit",
+                                              minute: "2-digit",
+                                              hour12: true,
+                                            },
+                                          )}
+                                        </span>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-xs font-black text-slate-900 tabular-nums mr-1">
+                                          ৳{ord.grandTotal.toLocaleString()}
+                                          {ord.dueAmount > 0 && (
+                                            <span className="ml-1.5 text-[11px] font-bold text-rose-600">
+                                              (বাকি ৳
+                                              {ord.dueAmount.toLocaleString()})
+                                            </span>
+                                          )}
+                                        </span>
+
+                                        {ordPaid ? (
+                                          <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                                            Paid ✓
+                                          </span>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={ordBusy}
+                                            onClick={() =>
+                                              handleQuickAction(
+                                                [ord],
+                                                "mark-paid",
+                                                ord.invoiceNo,
+                                                `s-paid-${ord._id}`,
+                                              )
+                                            }
+                                            className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                          >
+                                            Paid করুন
+                                          </button>
+                                        )}
+
                                         <button
                                           type="button"
                                           disabled={ordBusy}
                                           onClick={() =>
                                             handleQuickAction(
                                               [ord],
-                                              "mark-paid",
+                                              "toggle-delivered",
                                               ord.invoiceNo,
-                                              `s-paid-${ord._id}`,
+                                              `s-del-${ord._id}`,
                                             )
                                           }
-                                          className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                          className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer transition disabled:opacity-50 ${
+                                            ordDelivered
+                                              ? "bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100"
+                                              : "bg-slate-100 text-slate-700 hover:bg-sky-600 hover:text-white"
+                                          }`}
                                         >
-                                          Paid করুন
+                                          {ordDelivered
+                                            ? "Delivered ✓"
+                                            : "Delivered"}
                                         </button>
-                                      )}
 
-                                      <button
-                                        type="button"
-                                        disabled={ordBusy}
-                                        onClick={() =>
-                                          handleQuickAction(
-                                            [ord],
-                                            "toggle-delivered",
-                                            ord.invoiceNo,
-                                            `s-del-${ord._id}`,
-                                          )
-                                        }
-                                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer transition disabled:opacity-50 ${
-                                          ordDelivered
-                                            ? "bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100"
-                                            : "bg-slate-100 text-slate-700 hover:bg-sky-600 hover:text-white"
-                                        }`}
-                                      >
-                                        {ordDelivered
-                                          ? "Delivered ✓"
-                                          : "Delivered"}
-                                      </button>
-
-                                      <Link
-                                        to={`/dashboard/invoice/${ord._id}`}
-                                        state={buildInvoiceState(pharmacy, [
-                                          ord,
-                                        ])}
-                                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1 text-[11px] font-bold text-white"
-                                      >
-                                        <FaPrint className="text-[10px]" />
-                                        <span>আলাদা প্রিন্ট</span>
-                                      </Link>
+                                        <Link
+                                          to={`/dashboard/invoice/${ord._id}`}
+                                          state={buildInvoiceState(pharmacy, [
+                                            ord,
+                                          ])}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1 text-[11px] font-bold text-white"
+                                        >
+                                          <FaPrint className="text-[10px]" />
+                                          <span>আলাদা প্রিন্ট</span>
+                                        </Link>
+                                      </div>
                                     </div>
+
+                                    {itemsList.length > 0 ? (
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-2 border-t border-slate-100">
+                                        {itemsList.map((it, itemIdx) => {
+                                          const itemName =
+                                            it.medicineName ||
+                                            it.name ||
+                                            it.title ||
+                                            "Medicine";
+                                          const qty = Number(
+                                            it.quantity || it.qty || 1,
+                                          );
+                                          const price = Number(
+                                            it.sellingPrice ||
+                                              it.price ||
+                                              it.unitPrice ||
+                                              0,
+                                          );
+
+                                          return (
+                                            <div
+                                              key={`${ord._id}_item_${itemIdx}`}
+                                              className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]"
+                                            >
+                                              <span className="font-semibold text-slate-700 truncate pr-2">
+                                                {itemName}
+                                              </span>
+                                              <span className="shrink-0 font-bold text-slate-900 tabular-nums">
+                                                {qty} × ৳{price}
+                                              </span>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : (
+                                      <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-100">
+                                        এই অর্ডারে কোনো আইটেম পাওয়া যায়নি।
+                                      </p>
+                                    )}
                                   </div>
-
-                                  {/* ওষুধের বিস্তারিত তালিকা */}
-                                  {itemsList.length > 0 ? (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-2 border-t border-slate-100">
-                                      {itemsList.map((it, itemIdx) => {
-                                        const itemName =
-                                          it.medicineName ||
-                                          it.name ||
-                                          it.title ||
-                                          "Medicine";
-                                        const qty = Number(
-                                          it.quantity || it.qty || 1,
-                                        );
-                                        const price = Number(
-                                          it.sellingPrice ||
-                                            it.price ||
-                                            it.unitPrice ||
-                                            0,
-                                        );
-
-                                        return (
-                                          <div
-                                            key={`${ord._id}_item_${itemIdx}`}
-                                            className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]"
-                                          >
-                                            <span className="font-semibold text-slate-700 truncate pr-2">
-                                              {itemName}
-                                            </span>
-                                            <span className="shrink-0 font-bold text-slate-900 tabular-nums">
-                                              {qty} × ৳{price}
-                                            </span>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  ) : (
-                                    <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-100">
-                                      এই অর্ডারে কোনো আইটেম পাওয়া যায়নি।
-                                    </p>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ))}
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
           </div>
         )}
       </div>
