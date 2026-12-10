@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useMemo } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import { FaPlus, FaMinus, FaHeart, FaRegHeart } from "react-icons/fa";
 import Swal from "sweetalert2";
@@ -10,7 +10,30 @@ const API_URL = (
   import.meta.env.VITE_API_URL || "https://medpharm-server-3.onrender.com"
 ).trim();
 
-// আগের আসল মেডিসিন ও ইমেজসমূহ
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const MIN_PRODUCTS_COUNT = 50;
+
+// প্রোডাক্ট কবে Add হয়েছে তার নির্ভুল টাইমস্ট্যাম্প বের করার হেল্পার
+const getCreatedTimestamp = (med) => {
+  if (med?.createdAt) {
+    const t = new Date(med.createdAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  if (med?.addedAt) {
+    const t = new Date(med.addedAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  if (typeof med?._id === "string" && /^[a-f0-9]{24}$/i.test(med._id)) {
+    return parseInt(med._id.substring(0, 8), 16) * 1000;
+  }
+  if (med?.updatedAt) {
+    const t = new Date(med.updatedAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  return 0;
+};
+
+// অফলাইন ফলব্যাক মেডিসিনসমূহ
 const INITIAL_FALLBACK = [
   {
     _id: "med-new-1",
@@ -84,20 +107,33 @@ export function NewProducts({
   onProductClick,
 }) {
   const navigate = useNavigate();
-  const { cart, addToCart, updateQuantity, removeFromCart } = useCart();
+  const cartContext = useCart() || {};
+  const {
+    cart = [],
+    addToCart,
+    increaseQuantity,
+    decreaseQuantity,
+    updateQuantity,
+    removeFromCart,
+  } = cartContext;
+
   const sliderRef = useRef(null);
 
   const [internalMedicines, setInternalMedicines] = useState([]);
-  const [cartQuantities, setCartQuantities] = useState({});
   const [isPaused, setIsPaused] = useState(false);
   const [wishlist, setWishlist] = useState({});
 
-  // ১. ব্যাকএন্ড থেকে ফেচ করা
+  // React 19 purity rule অনুযায়ী Date.now() শুধু একবার state init-এ নেওয়া হয়েছে
+  const [cutoffMs] = useState(() => Date.now() - SEVEN_DAYS_MS);
+
+  // ১. ব্যাকএন্ড থেকে সব ওষুধ ফেচ করা
   useEffect(() => {
+    let isMounted = true;
     if (!propMedicines || propMedicines.length === 0) {
       axios
-        .get(`${API_URL}/api/medicines`, { timeout: 7000 })
+        .get(`${API_URL}/api/medicines`, { timeout: 15000 })
         .then((res) => {
+          if (!isMounted) return;
           let list = [];
           if (Array.isArray(res.data?.medicines)) list = res.data.medicines;
           else if (Array.isArray(res.data)) list = res.data;
@@ -110,28 +146,33 @@ export function NewProducts({
           console.warn("Using offline fallback:", err.message);
         });
     }
+    return () => {
+      isMounted = false;
+    };
   }, [propMedicines]);
 
-  // ২. কার্ট স্টেট সিঙ্ক্রোনাইজেশন
-  useEffect(() => {
-    if (Array.isArray(cart) && cart.length > 0) {
-      const qMap = {};
+  // ২. কার্ট কোয়ান্টিটি সরাসরি cart থেকে ডেরাইভ করা (কোনো effect-এ setState ছাড়া)
+  const cartQuantities = useMemo(() => {
+    const qMap = {};
+    if (Array.isArray(cart)) {
       cart.forEach((item) => {
         if (item?._id) {
-          qMap[item._id] = item.quantity || 1;
+          qMap[item._id] = Number(item.quantity) || 1;
         }
       });
-      setCartQuantities((prev) => ({ ...prev, ...qMap }));
-    } else if (Array.isArray(cart) && cart.length === 0) {
-      setCartQuantities({});
     }
+    return qMap;
   }, [cart]);
 
   // ৩. নতুন ওষুধ যুক্ত হলে সাথে সাথে স্লাইডারের শীর্ষে দেখানো
   useEffect(() => {
     const handleCustomMedicineAdd = (event) => {
-      const newMed = event.detail;
-      if (newMed && newMed._id) {
+      const rawMed = event.detail;
+      if (rawMed && rawMed._id) {
+        const newMed = {
+          ...rawMed,
+          createdAt: rawMed.createdAt || new Date().toISOString(),
+        };
         setInternalMedicines((prev) => [
           newMed,
           ...prev.filter((m) => m._id !== newMed._id),
@@ -158,25 +199,49 @@ export function NewProducts({
         ? internalMedicines
         : INITIAL_FALLBACK;
 
-  // ৪. ইন-স্টক ওষুধ ফিল্টার করা
-  const newProducts = useMemo(() => {
+  // ৪. শেষ ৭ দিনের সব প্রোডাক্ট + মিনিমাম ৫০টি প্রোডাক্ট নিশ্চিত করা
+  const { newProducts, last7DaysCount } = useMemo(() => {
     const inStockList = sourceList.filter((med) => {
-      const stock = Number(med.stock);
-      return !isNaN(stock) && stock > 0;
+      const stock = Number(med?.stock);
+      return !isNaN(stock) && stock > 0 && !med?.isStockOut;
     });
 
-    const list = [...inStockList].sort((a, b) => {
+    const recent7Days = [];
+    const olderProducts = [];
+
+    inStockList.forEach((med) => {
+      const ts = getCreatedTimestamp(med);
+      const isRecent =
+        ts >= cutoffMs || (ts === 0 && Boolean(med.isNewProduct));
+      const enriched = { ...med, _sortTs: ts, _isLast7Days: isRecent };
+
+      if (isRecent) {
+        recent7Days.push(enriched);
+      } else {
+        olderProducts.push(enriched);
+      }
+    });
+
+    recent7Days.sort((a, b) => b._sortTs - a._sortTs);
+
+    olderProducts.sort((a, b) => {
       const aNew = a.isNewProduct ? 1 : 0;
       const bNew = b.isNewProduct ? 1 : 0;
       if (bNew !== aNew) return bNew - aNew;
-
-      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-      return bTime - aTime;
+      return b._sortTs - a._sortTs;
     });
 
-    return list.slice(0, 16);
-  }, [sourceList]);
+    const neededFallback = Math.max(0, MIN_PRODUCTS_COUNT - recent7Days.length);
+    const combined = [
+      ...recent7Days,
+      ...olderProducts.slice(0, neededFallback),
+    ];
+
+    return {
+      newProducts: combined,
+      last7DaysCount: recent7Days.length,
+    };
+  }, [sourceList, cutoffMs]);
 
   // অটো-স্ক্রোল (হভার করলে থামবে)
   useEffect(() => {
@@ -206,13 +271,13 @@ export function NewProducts({
   };
 
   // =====================================================
-  // অ্যাকশন হ্যান্ডলার (কার্ট ও কোয়ান্টিটি)
+  // অ্যাকশন হ্যান্ডলার (CartContext অনুযায়ী সঠিক ফাংশন ব্যবহার)
   // =====================================================
   const handleAddToCart = (medicine, e) => {
     e.stopPropagation();
 
     const stock = Number(medicine.stock) || 0;
-    if (stock <= 0) {
+    if (stock <= 0 || medicine.isStockOut) {
       Swal.fire({
         icon: "error",
         title: "Out of Stock",
@@ -220,11 +285,6 @@ export function NewProducts({
       });
       return;
     }
-
-    setCartQuantities((prev) => ({
-      ...prev,
-      [medicine._id]: 1,
-    }));
 
     if (propAddToCart) {
       propAddToCart(medicine);
@@ -260,14 +320,10 @@ export function NewProducts({
       return;
     }
 
-    const newQty = currentQty + 1;
-    setCartQuantities((prev) => ({
-      ...prev,
-      [medicine._id]: newQty,
-    }));
-
-    if (typeof updateQuantity === "function") {
-      updateQuantity(medicine._id, newQty);
+    if (typeof increaseQuantity === "function") {
+      increaseQuantity(medicine._id);
+    } else if (typeof updateQuantity === "function") {
+      updateQuantity(medicine._id, currentQty + 1);
     } else if (typeof addToCart === "function") {
       addToCart({
         ...medicine,
@@ -281,23 +337,15 @@ export function NewProducts({
     const currentQty = cartQuantities[medicine._id] || 1;
 
     if (currentQty > 1) {
-      const newQty = currentQty - 1;
-      setCartQuantities((prev) => ({
-        ...prev,
-        [medicine._id]: newQty,
-      }));
-
-      if (typeof updateQuantity === "function") {
-        updateQuantity(medicine._id, newQty);
+      if (typeof decreaseQuantity === "function") {
+        decreaseQuantity(medicine._id);
+      } else if (typeof updateQuantity === "function") {
+        updateQuantity(medicine._id, currentQty - 1);
       }
     } else {
-      setCartQuantities((prev) => {
-        const next = { ...prev };
-        delete next[medicine._id];
-        return next;
-      });
-
-      if (typeof removeFromCart === "function") {
+      if (typeof decreaseQuantity === "function") {
+        decreaseQuantity(medicine._id);
+      } else if (typeof removeFromCart === "function") {
         removeFromCart(medicine._id);
       }
 
@@ -315,25 +363,28 @@ export function NewProducts({
 
   return (
     <section className="mt-6 mb-7">
-      {/* ========================================================
-          ১. হেডার (সরাসরি পেজ ব্যাকগ্রাউন্ডের সাথে মেশানো)
-      ======================================================== */}
+      {/* ১. হেডার */}
       <div className="mb-2.5 flex items-center justify-between px-0.5">
-        <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-800">
-          New Arrivals
-        </h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-800">
+            New Arrivals
+          </h2>
+          {last7DaysCount > 0 && (
+            <span className="rounded-md bg-emerald-50 border border-emerald-200/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+              +{last7DaysCount} New (7d)
+            </span>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => navigate("/new-products")}
           className="text-xs font-semibold text-slate-400 hover:text-[#00897b] transition cursor-pointer"
         >
-          See more
+          See more ({newProducts.length})
         </button>
       </div>
 
-      {/* ========================================================
-          ২. ফ্ল্যাট ও স্মুথ ১-রো স্লাইডার ট্র্যাক
-      ======================================================== */}
+      {/* ২. ফ্ল্যাট ও স্মুথ ১-রো স্লাইডার ট্র্যাক */}
       <div
         ref={sliderRef}
         onMouseEnter={() => setIsPaused(true)}
@@ -348,14 +399,20 @@ export function NewProducts({
         }}
       >
         {newProducts.map((med, idx) => {
-          const sellingPrice = Number(med.sellingPrice || 0);
-          const mrpPrice = Number(med.mrpePrice || 0);
+          const rawSell = Number(med.sellingPrice);
+          const sellingPrice = Number.isFinite(rawSell) ? rawSell : 0;
+          const rawMrp = Number(med.mrpePrice);
+          const mrpPrice = Number.isFinite(rawMrp) ? rawMrp : 0;
+
           const hasDiscount = mrpPrice > sellingPrice && mrpPrice > 0;
+          const rawPct = Number(med.bikriPercent);
           const discountPercent =
-            Number(med.bikriPercent) ||
-            (hasDiscount
-              ? Math.round(((mrpPrice - sellingPrice) / mrpPrice) * 100)
-              : 0);
+            Number.isFinite(rawPct) && rawPct > 0
+              ? rawPct
+              : hasDiscount
+                ? Math.round(((mrpPrice - sellingPrice) / mrpPrice) * 100)
+                : 0;
+
           const isWish = !!wishlist[med._id];
           const currentQty = getCartQuantity(med._id);
           const stock = Number(med.stock) || 0;
@@ -368,15 +425,20 @@ export function NewProducts({
               style={{ scrollSnapAlign: "start" }}
             >
               <div>
-                {/* ডিসকাউন্ট ব্যাজ ও উইশলিস্ট */}
+                {/* ডিসকাউন্ট / NEW ব্যাজ ও উইশলিস্ট */}
                 <div className="flex items-center justify-between mb-1">
-                  {discountPercent > 0 ? (
-                    <span className="rounded-md bg-[#22c55e] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
-                      {discountPercent}% OFF
-                    </span>
-                  ) : (
-                    <span />
-                  )}
+                  <div className="flex items-center gap-1">
+                    {discountPercent > 0 && (
+                      <span className="rounded-md bg-[#22c55e] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
+                        {discountPercent}% OFF
+                      </span>
+                    )}
+                    {med._isLast7Days && (
+                      <span className="rounded-md bg-[#00897b] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
+                        NEW
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={(e) => toggleWishlist(med._id, e)}
@@ -391,14 +453,18 @@ export function NewProducts({
                   </button>
                 </div>
 
-                {/* পরিচ্ছন্ন ও ফ্ল্যাট ইমেজ */}
+                {/* পরিচ্ছন্ন ও লেজি-লোডেড ইমেজ */}
                 <div className="relative overflow-hidden bg-slate-50/40 rounded-lg flex items-center justify-center my-1">
                   <img
                     src={med.image || medisin}
                     alt={med.medicineName || "Medicine"}
+                    loading="lazy"
                     className="h-24 sm:h-28 md:h-32 w-full object-contain p-1.5 sm:p-2 transition duration-300 group-hover:scale-105"
                     onError={(e) => {
-                      e.target.src = medisin;
+                      if (!e.currentTarget.dataset.fallback) {
+                        e.currentTarget.dataset.fallback = "1";
+                        e.currentTarget.src = medisin;
+                      }
                     }}
                   />
                 </div>
