@@ -370,9 +370,7 @@ export function NewProducts({
             New Arrivals
           </h2>
           {last7DaysCount > 0 && (
-            <span className="rounded-md bg-emerald-50 border border-emerald-200/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-              +{last7DaysCount} New (7d)
-            </span>
+            <span className="rounded-md bg-emerald-50 border border-emerald-200/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700"></span>
           )}
         </div>
         <button
@@ -380,7 +378,7 @@ export function NewProducts({
           onClick={() => navigate("/new-products")}
           className="text-xs font-semibold text-slate-400 hover:text-[#00897b] transition cursor-pointer"
         >
-          See more ({newProducts.length})
+          See more
         </button>
       </div>
 
