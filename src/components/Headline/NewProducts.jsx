@@ -10,7 +10,31 @@ const API_URL = (
   import.meta.env.VITE_API_URL || "https://medpharm-server-3.onrender.com"
 ).trim();
 
-// আগের আসল মেডিসিন ও ইমেজসমূহ
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const MIN_PRODUCTS_COUNT = 50;
+
+// প্রোডাক্ট কবে Add হয়েছে তার নির্ভুল টাইমস্ট্যাম্প বের করার হেল্পার
+const getCreatedTimestamp = (med) => {
+  if (med?.createdAt) {
+    const t = new Date(med.createdAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  if (med?.addedAt) {
+    const t = new Date(med.addedAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  // MongoDB ObjectId-এর প্রথম ৮ ক্যারেক্টার থেকে তৈরির সময় বের করা
+  if (typeof med?._id === "string" && /^[a-f0-9]{24}$/i.test(med._id)) {
+    return parseInt(med._id.substring(0, 8), 16) * 1000;
+  }
+  if (med?.updatedAt) {
+    const t = new Date(med.updatedAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  return 0;
+};
+
+// আগের আসল মেডিসিন ও ইমেজসমূহ (অফলাইন ফলব্যাক)
 const INITIAL_FALLBACK = [
   {
     _id: "med-new-1",
@@ -92,11 +116,11 @@ export function NewProducts({
   const [isPaused, setIsPaused] = useState(false);
   const [wishlist, setWishlist] = useState({});
 
-  // ১. ব্যাকএন্ড থেকে ফেচ করা
+  // ১. ব্যাকএন্ড থেকে সব ওষুধ ফেচ করা (যাতে মিনিমাম ৫০টি দেখানো যায়)
   useEffect(() => {
     if (!propMedicines || propMedicines.length === 0) {
       axios
-        .get(`${API_URL}/api/medicines`, { timeout: 7000 })
+        .get(`${API_URL}/api/medicines`, { timeout: 15000 })
         .then((res) => {
           let list = [];
           if (Array.isArray(res.data?.medicines)) list = res.data.medicines;
@@ -130,8 +154,12 @@ export function NewProducts({
   // ৩. নতুন ওষুধ যুক্ত হলে সাথে সাথে স্লাইডারের শীর্ষে দেখানো
   useEffect(() => {
     const handleCustomMedicineAdd = (event) => {
-      const newMed = event.detail;
-      if (newMed && newMed._id) {
+      const rawMed = event.detail;
+      if (rawMed && rawMed._id) {
+        const newMed = {
+          ...rawMed,
+          createdAt: rawMed.createdAt || new Date().toISOString(),
+        };
         setInternalMedicines((prev) => [
           newMed,
           ...prev.filter((m) => m._id !== newMed._id),
@@ -158,24 +186,55 @@ export function NewProducts({
         ? internalMedicines
         : INITIAL_FALLBACK;
 
-  // ৪. ইন-স্টক ওষুধ ফিল্টার করা
-  const newProducts = useMemo(() => {
+  // ৪. শেষ ৭ দিনের সব প্রোডাক্ট + মিনিমাম ৫০টি প্রোডাক্ট নিশ্চিত করা
+  const { newProducts, last7DaysCount } = useMemo(() => {
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - SEVEN_DAYS_MS;
+
+    // শুধুমাত্র স্টক আছে (এবং ম্যানুয়াল Stock Out নয়) এমন ওষুধ
     const inStockList = sourceList.filter((med) => {
       const stock = Number(med.stock);
-      return !isNaN(stock) && stock > 0;
+      return !isNaN(stock) && stock > 0 && !med.isStockOut;
     });
 
-    const list = [...inStockList].sort((a, b) => {
+    const recent7Days = [];
+    const olderProducts = [];
+
+    inStockList.forEach((med) => {
+      const ts = getCreatedTimestamp(med);
+      const isRecent =
+        ts >= cutoffMs || (ts === 0 && Boolean(med.isNewProduct));
+      const enriched = { ...med, _sortTs: ts, _isLast7Days: isRecent };
+
+      if (isRecent) {
+        recent7Days.push(enriched);
+      } else {
+        olderProducts.push(enriched);
+      }
+    });
+
+    // শেষ ৭ দিনেরগুলো নতুন থেকে পুরোনো ক্রমে সাজানো
+    recent7Days.sort((a, b) => b._sortTs - a._sortTs);
+
+    // আগেরগুলো isNewProduct + নতুন থেকে পুরোনো ক্রমে সাজানো
+    olderProducts.sort((a, b) => {
       const aNew = a.isNewProduct ? 1 : 0;
       const bNew = b.isNewProduct ? 1 : 0;
       if (bNew !== aNew) return bNew - aNew;
-
-      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-      return bTime - aTime;
+      return b._sortTs - a._sortTs;
     });
 
-    return list.slice(0, 16);
+    // ৭ দিনে যোগ হওয়া সব প্রোডাক্ট রাখব; ৫০টির কম হলে বাকিটা আগের প্রোডাক্ট থেকে পূরণ করব
+    const neededFallback = Math.max(0, MIN_PRODUCTS_COUNT - recent7Days.length);
+    const combined = [
+      ...recent7Days,
+      ...olderProducts.slice(0, neededFallback),
+    ];
+
+    return {
+      newProducts: combined,
+      last7DaysCount: recent7Days.length,
+    };
   }, [sourceList]);
 
   // অটো-স্ক্রোল (হভার করলে থামবে)
@@ -212,7 +271,7 @@ export function NewProducts({
     e.stopPropagation();
 
     const stock = Number(medicine.stock) || 0;
-    if (stock <= 0) {
+    if (stock <= 0 || medicine.isStockOut) {
       Swal.fire({
         icon: "error",
         title: "Out of Stock",
@@ -316,18 +375,25 @@ export function NewProducts({
   return (
     <section className="mt-6 mb-7">
       {/* ========================================================
-          ১. হেডার (সরাসরি পেজ ব্যাকগ্রাউন্ডের সাথে মেশানো)
+          ১. হেডার
       ======================================================== */}
       <div className="mb-2.5 flex items-center justify-between px-0.5">
-        <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-800">
-          New Arrivals
-        </h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-800">
+            New Arrivals
+          </h2>
+          {last7DaysCount > 0 && (
+            <span className="rounded-md bg-emerald-50 border border-emerald-200/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+              +{last7DaysCount} New (7d)
+            </span>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => navigate("/new-products")}
           className="text-xs font-semibold text-slate-400 hover:text-[#00897b] transition cursor-pointer"
         >
-          See more
+          See more ({newProducts.length})
         </button>
       </div>
 
@@ -368,15 +434,20 @@ export function NewProducts({
               style={{ scrollSnapAlign: "start" }}
             >
               <div>
-                {/* ডিসকাউন্ট ব্যাজ ও উইশলিস্ট */}
+                {/* ডিসকাউন্ট / NEW ব্যাজ ও উইশলিস্ট */}
                 <div className="flex items-center justify-between mb-1">
-                  {discountPercent > 0 ? (
-                    <span className="rounded-md bg-[#22c55e] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
-                      {discountPercent}% OFF
-                    </span>
-                  ) : (
-                    <span />
-                  )}
+                  <div className="flex items-center gap-1">
+                    {discountPercent > 0 && (
+                      <span className="rounded-md bg-[#22c55e] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
+                        {discountPercent}% OFF
+                      </span>
+                    )}
+                    {med._isLast7Days && (
+                      <span className="rounded-md bg-[#00897b] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
+                        NEW
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={(e) => toggleWishlist(med._id, e)}
