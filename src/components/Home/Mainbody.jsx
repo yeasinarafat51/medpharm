@@ -10,8 +10,7 @@ import HeroSlider from "./HeroSlider";
 import AllitemMedicine from "../../pages/Dashboard/Customer/AllItemMedicine";
 import NewProducts from "../Headline/NewProducts";
 
-const APK_DOWNLOAD_URL =
-  "https://web2apkpro.com/public_download.php?project_id=20811&token=6e0ada7cc4";
+const APK_DOWNLOAD_URL = "https://web2apkpro.com/download/F16FF9F/NovaCare";
 
 const Mainbody = () => {
   return (
